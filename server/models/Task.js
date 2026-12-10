@@ -8,7 +8,7 @@ const taskSchema = new mongoose.Schema({
   assignedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
   status: {
     type: String,
-    enum: ['assigned', 'in-progress', 'completed'],
+    enum: ['assigned', 'in-progress', 'accepted', 'en_route', 'on_site', 'completed', 'declined', 'cancelled', 'stood_down'],
     default: 'assigned'
   }
 }, { timestamps: true });

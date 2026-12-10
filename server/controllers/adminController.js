@@ -3,6 +3,8 @@ import User from '../models/User.js';
 import Volunteer from '../models/Volunteer.js';
 import Notification from '../models/Notification.js';
 import { sendTopicNotification } from '../services/firebase.js';
+import { enrichVolunteersWithPresence } from '../services/presence.js';
+import { PRESENCE_STATUS, VOLUNTEER_STATE } from '../constants/statuses.js';
 
 export const getDashboardStats = async (req, res) => {
   try {
@@ -140,10 +142,9 @@ export const exportIncidentsCSV = async (req, res) => {
 
 export const getAllVolunteersAdmin = async (req, res) => {
   try {
-    const { availableOnly } = req.query;
+    const { availableOnly, presence } = req.query;
     let query = {};
 
-    // TASK 2: Filter for available volunteers when requested
     if (availableOnly === 'true') {
       query = {
         availability: true,
@@ -152,8 +153,20 @@ export const getAllVolunteersAdmin = async (req, res) => {
       };
     }
 
-    const volunteers = await Volunteer.find(query).populate('user', 'name email phone');
-    res.json(volunteers);
+    const volunteers = await Volunteer.find(query).populate('user', 'name email phone presence lastSeenAt');
+    let enriched = await enrichVolunteersWithPresence(volunteers);
+
+    if (availableOnly === 'true') {
+      enriched = enriched.filter(
+        (v) => v.presence !== PRESENCE_STATUS.OFFLINE && v.effectiveState === VOLUNTEER_STATE.AVAILABLE
+      );
+    }
+
+    if (presence && Object.values(PRESENCE_STATUS).includes(presence)) {
+      enriched = enriched.filter((v) => v.presence === presence);
+    }
+
+    res.json(enriched);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

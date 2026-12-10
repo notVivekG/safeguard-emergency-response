@@ -21,6 +21,7 @@ import About from './pages/About';
 import NotFound from './pages/NotFound';
 import AuthCallback from './pages/AuthCallback';
 import MyMissions from './pages/MyMissions';
+import UIKitPreview from './pages/UIKitPreview';
 
 const ProtectedRoute = ({ children, requireAdmin }) => {
   const { user, loading } = useContext(AuthContext);
@@ -93,6 +94,10 @@ function App() {
                 <MyMissions />
               </ProtectedRoute>
             } />
+
+            {import.meta.env.DEV && (
+              <Route path="/ui-kit-preview" element={<UIKitPreview />} />
+            )}
 
             <Route path="*" element={<NotFound />} />
           </Routes>

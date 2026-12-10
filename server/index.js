@@ -12,6 +12,7 @@ import passport from './services/passport.js';
 
 import { errorHandler } from './middleware/errorHandler.js';
 import setupSocketHandlers from './socket/socketHandlers.js';
+import { resetAllPresenceOnBoot } from './services/presence.js';
 
 // Routes
 import authRoutes from './routes/auth.js';
@@ -44,7 +45,9 @@ const corsOptions = {
 };
 
 const io = new Server(httpServer, {
-  cors: corsOptions
+  cors: corsOptions,
+  pingInterval: 15000,
+  pingTimeout: 20000,
 });
 
 // Pass IO to req for use in controllers
@@ -106,8 +109,9 @@ httpServer.on('error', (err) => {
 });
 
 mongoose.connect(MONGO_URI)
-  .then(() => {
+  .then(async () => {
     console.log('MongoDB Connected');
+    await resetAllPresenceOnBoot();
     httpServer.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
     });

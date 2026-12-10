@@ -20,6 +20,12 @@ const userSchema = new mongoose.Schema({
     relation: String
   }],
   isActive: { type: Boolean, default: true },
+  presence: {
+    type: String,
+    enum: ['online', 'away', 'offline'],
+    default: 'offline'
+  },
+  lastSeenAt: { type: Date },
   resetOTP: { type: String },
   resetOTPExpiry: { type: Date },
 }, { timestamps: true });

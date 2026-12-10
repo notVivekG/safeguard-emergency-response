@@ -1,8 +1,12 @@
 import { useContext, useEffect } from 'react';
 import { SocketContext } from '../context/SocketContext';
 
+export const useSocket = () => {
+  return useContext(SocketContext) || { socket: null, connected: false, onReconnect: () => () => {} };
+};
+
 const useSocketEvent = (eventName, callback) => {
-  const { socket } = useContext(SocketContext);
+  const { socket } = useSocket();
 
   useEffect(() => {
     if (!socket) return;

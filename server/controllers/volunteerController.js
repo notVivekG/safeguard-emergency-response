@@ -1,5 +1,6 @@
 import Volunteer from '../models/Volunteer.js';
 import User from '../models/User.js';
+import { enrichVolunteersWithPresence } from '../services/presence.js';
 
 export const registerAsVolunteer = async (req, res) => {
   try {
@@ -27,8 +28,9 @@ export const registerAsVolunteer = async (req, res) => {
 
 export const getAllVolunteers = async (req, res) => {
   try {
-    const volunteers = await Volunteer.find().populate('user', 'name email phone location');
-    res.json(volunteers);
+    const volunteers = await Volunteer.find().populate('user', 'name email phone location presence lastSeenAt');
+    const enriched = await enrichVolunteersWithPresence(volunteers);
+    res.json(enriched);
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

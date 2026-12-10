@@ -20,7 +20,7 @@ const missionSchema = new mongoose.Schema({
     assignedAt: { type: Date, default: Date.now },
     status: {
       type: String,
-      enum: ['assigned', 'accepted', 'travelling', 'reached', 'helping', 'completed'],
+      enum: ['assigned', 'accepted', 'travelling', 'reached', 'helping', 'en_route', 'on_site', 'completed', 'declined', 'cancelled', 'stood_down'],
       default: 'assigned'
     },
     currentLocation: {

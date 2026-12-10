@@ -1,63 +1,155 @@
-import Incident from '../models/Incident.js';
+import jwt from 'jsonwebtoken';
+import User from '../models/User.js';
 import SOSAlert from '../models/SOSAlert.js';
 import Mission from '../models/Mission.js';
+import { SOCKET_EVENTS } from '../constants/statuses.js';
+import {
+  registerSocketConnection,
+  unregisterSocketConnection,
+  handlePresencePing,
+  handlePresenceVisibility,
+} from '../services/presence.js';
+
+export function emitToUser(io, userId, event, data) {
+  if (!io || !userId) return;
+  const uid = String(userId);
+  io.to(`user:${uid}`).emit(event, data);
+  // Keep legacy room name in sync for existing listeners
+  io.to(`user_${uid}`).emit(event, data);
+}
+
+export function emitToAdmins(io, event, data) {
+  if (!io) return;
+  io.to('admins').emit(event, data);
+  io.to('admin_room').emit(event, data);
+}
+
+export function emitToRoom(io, room, event, data) {
+  if (!io || !room) return;
+  io.to(room).emit(event, data);
+}
 
 export default function setupSocketHandlers(io) {
-  io.on('connection', (socket) => {
-    console.log(`Socket connected: ${socket.id}`);
+  // Authenticate JWT in handshake if provided
+  io.use(async (socket, next) => {
+    try {
+      const authToken =
+        socket.handshake.auth?.token ||
+        (socket.handshake.headers?.authorization?.startsWith('Bearer ')
+          ? socket.handshake.headers.authorization.split(' ')[1]
+          : null);
 
+      if (!authToken) {
+        socket.user = null;
+        return next();
+      }
+
+      const decoded = jwt.verify(authToken, process.env.JWT_SECRET);
+      const user = await User.findById(decoded.id).select('-password').lean();
+      if (!user) {
+        return next(new Error('Authentication error: user not found'));
+      }
+
+      socket.user = user;
+      return next();
+    } catch (err) {
+      return next(new Error('Authentication error: invalid token'));
+    }
+  });
+
+  io.on('connection', (socket) => {
+    const user = socket.user;
+    console.log(`Socket connected: ${socket.id}${user ? ` (${user.role}:${user._id})` : ' (guest)'}`);
+
+    if (user) {
+      const uid = String(user._id);
+      socket.join(`user:${uid}`);
+      socket.join(`user_${uid}`);
+
+      if (user.role === 'admin') {
+        socket.join('admins');
+        socket.join('admin_room');
+      }
+
+      registerSocketConnection(io, uid, socket.id, user.role);
+    }
+
+    // Legacy join handlers — strictly authorized using socket.user
     socket.on('join:admin', () => {
+      if (socket.user?.role !== 'admin') return;
+      socket.join('admins');
       socket.join('admin_room');
-      console.log(`Socket ${socket.id} joined admin_room`);
     });
 
     socket.on('join:user', (userId) => {
+      if (!socket.user) return;
+      if (String(socket.user._id) !== String(userId) && socket.user.role !== 'admin') return;
+      socket.join(`user:${userId}`);
       socket.join(`user_${userId}`);
-      console.log(`Socket ${socket.id} joined user_${userId}`);
     });
 
     socket.on('join:incident', (incidentId) => {
+      if (!incidentId) return;
+      socket.join(`incident:${incidentId}`);
       socket.join(`incident_${incidentId}`);
-      console.log(`Socket ${socket.id} joined incident_${incidentId}`);
+    });
+
+    // Presence events (authenticated volunteers only)
+    socket.on(SOCKET_EVENTS.PRESENCE_PING, () => {
+      if (!socket.user) return;
+      handlePresencePing(io, socket.user._id, socket.user.role);
+    });
+
+    socket.on(SOCKET_EVENTS.PRESENCE_VISIBILITY, (data) => {
+      if (!socket.user) return;
+      handlePresenceVisibility(io, socket.user._id, socket.user.role, Boolean(data?.hidden));
+    });
+
+    socket.on(SOCKET_EVENTS.PRESENCE_OFFLINE, () => {
+      if (!socket.user) return;
+      unregisterSocketConnection(io, socket.user._id, socket.id, socket.user.role, { immediate: true });
     });
 
     socket.on('location:update', (data) => {
-      // data: { userId, role, location: { lat, lng } }
-      // Broadcast to admin room for tracking
-      io.to('admin_room').emit('location:updated', data);
+      if (!socket.user) return;
+      emitToAdmins(io, 'location:updated', {
+        ...data,
+        userId: String(socket.user._id),
+        role: socket.user.role,
+      });
     });
 
     socket.on('chat:send', (data) => {
-      // data: { incidentId, message, sender }
-      // Emit to incident room
+      if (!socket.user || !data?.incidentId) return;
+      io.to(`incident:${data.incidentId}`).emit('chat:received', data);
       io.to(`incident_${data.incidentId}`).emit('chat:received', data);
     });
 
-    // ── SOS & Mission Socket Handlers ──────────────────────────────
-
+    // ── Legacy SOS & Mission Socket Handlers (preserved for backward compatibility) ──
     socket.on('sos:volunteer-location', async (data) => {
-      // data: { sosId, volunteerId, lat, lng }
+      if (!socket.user || !data?.sosId) return;
+      const volunteerId = String(socket.user._id);
       try {
         const alert = await SOSAlert.findById(data.sosId);
         if (alert) {
           const entry = alert.acceptedBy.find(
-            v => v.volunteer.toString() === data.volunteerId
+            (v) => v.volunteer.toString() === volunteerId
           );
           if (entry) {
             entry.currentLocation = {
               lat: data.lat,
               lng: data.lng,
-              updatedAt: new Date()
+              updatedAt: new Date(),
             };
             await alert.save();
           }
         }
 
-        io.to('admin_room').emit('sos:location-updated', {
+        emitToAdmins(io, 'sos:location-updated', {
           sosId: data.sosId,
-          volunteerId: data.volunteerId,
+          volunteerId,
           location: { lat: data.lat, lng: data.lng },
-          timestamp: new Date()
+          timestamp: new Date(),
         });
       } catch (error) {
         console.error('sos:volunteer-location error:', error);
@@ -65,28 +157,25 @@ export default function setupSocketHandlers(io) {
     });
 
     socket.on('mission:accept', async (data) => {
-      // data: { sosId, userId (optional — derived from socket context if needed) }
+      if (!socket.user || !data?.sosId) return;
+      const volunteerId = String(socket.user._id);
       try {
         const alert = await SOSAlert.findById(data.sosId);
         if (!alert) return;
 
-        // Check if volunteer already in acceptedBy
         const existing = alert.acceptedBy.find(
-          v => v.volunteer.toString() === data.userId
+          (v) => v.volunteer.toString() === volunteerId
         );
 
         if (!existing) {
           alert.acceptedBy.push({
-            volunteer: data.userId,
+            volunteer: volunteerId,
             acceptedAt: new Date(),
-            status: 'accepted'
+            status: 'accepted',
           });
-
-          // Also add to legacy assignedVolunteers if not present
-          if (!alert.assignedVolunteers.some(v => v.toString() === data.userId)) {
-            alert.assignedVolunteers.push(data.userId);
+          if (!alert.assignedVolunteers.some((v) => v.toString() === volunteerId)) {
+            alert.assignedVolunteers.push(volunteerId);
           }
-
           await alert.save();
         } else {
           existing.status = 'accepted';
@@ -94,19 +183,18 @@ export default function setupSocketHandlers(io) {
           await alert.save();
         }
 
-        // Update linked mission
         const mission = await Mission.findOne({ sosAlert: data.sosId });
         if (mission) {
           const missionVol = mission.assignedVolunteers.find(
-            v => v.volunteer.toString() === data.userId
+            (v) => v.volunteer.toString() === volunteerId
           );
           if (missionVol) {
             missionVol.status = 'accepted';
           } else {
             mission.assignedVolunteers.push({
-              volunteer: data.userId,
+              volunteer: volunteerId,
               assignedAt: new Date(),
-              status: 'accepted'
+              status: 'accepted',
             });
           }
           if (mission.status === 'active') {
@@ -121,11 +209,11 @@ export default function setupSocketHandlers(io) {
           io.emit('mission:updated', { mission: populatedMission });
         }
 
-        io.to('admin_room').emit('sos:volunteer-status-updated', {
+        emitToAdmins(io, 'sos:volunteer-status-updated', {
           sosId: data.sosId,
-          volunteerId: data.userId,
+          volunteerId,
           status: 'accepted',
-          timestamp: new Date()
+          timestamp: new Date(),
         });
       } catch (error) {
         console.error('mission:accept error:', error);
@@ -133,42 +221,42 @@ export default function setupSocketHandlers(io) {
     });
 
     socket.on('mission:status-update', async (data) => {
-      // data: { missionId, userId, status }
+      if (!socket.user || !data?.missionId) return;
+      const volunteerId = String(socket.user._id);
       try {
         const mission = await Mission.findById(data.missionId);
         if (!mission) return;
 
         const volEntry = mission.assignedVolunteers.find(
-          v => v.volunteer.toString() === data.userId
+          (v) => v.volunteer.toString() === volunteerId
         );
 
         if (volEntry) {
           volEntry.status = data.status;
         }
 
-        // Update mission-level status
-        const hasActive = mission.assignedVolunteers.some(
-          v => ['accepted', 'travelling', 'reached', 'helping'].includes(v.status)
+        const hasActive = mission.assignedVolunteers.some((v) =>
+          ['accepted', 'travelling', 'reached', 'helping'].includes(v.status)
         );
-        const allCompleted = mission.assignedVolunteers.length > 0 &&
-          mission.assignedVolunteers.every(v => v.status === 'completed');
+        const allCompleted =
+          mission.assignedVolunteers.length > 0 &&
+          mission.assignedVolunteers.every((v) => v.status === 'completed');
 
         if (allCompleted) {
           mission.status = 'resolved';
           mission.resolvedAt = new Date();
-          mission.resolvedBy = data.userId;
+          mission.resolvedBy = volunteerId;
         } else if (hasActive) {
           mission.status = 'in-progress';
         }
 
         await mission.save();
 
-        // Also update linked SOS alert
         if (mission.sosAlert) {
           const alert = await SOSAlert.findById(mission.sosAlert);
           if (alert) {
             const sosVolEntry = alert.acceptedBy.find(
-              v => v.volunteer.toString() === data.userId
+              (v) => v.volunteer.toString() === volunteerId
             );
             if (sosVolEntry) {
               sosVolEntry.status = data.status;
@@ -185,14 +273,14 @@ export default function setupSocketHandlers(io) {
         io.emit('mission:status-changed', {
           missionId: mission._id,
           status: mission.status,
-          updatedBy: data.userId
+          updatedBy: volunteerId,
         });
 
-        io.to('admin_room').emit('sos:volunteer-status-updated', {
+        emitToAdmins(io, 'sos:volunteer-status-updated', {
           sosId: mission.sosAlert,
-          volunteerId: data.userId,
+          volunteerId,
           status: data.status,
-          timestamp: new Date()
+          timestamp: new Date(),
         });
       } catch (error) {
         console.error('mission:status-update error:', error);
@@ -201,6 +289,11 @@ export default function setupSocketHandlers(io) {
 
     socket.on('disconnect', () => {
       console.log(`Socket disconnected: ${socket.id}`);
+      if (socket.user) {
+        unregisterSocketConnection(io, socket.user._id, socket.id, socket.user.role, {
+          immediate: false,
+        });
+      }
     });
   });
 }
