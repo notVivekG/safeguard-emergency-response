@@ -1,56 +1,131 @@
-import React, { useEffect, useState, useContext } from 'react';
+import React, { useEffect, useState, useContext, useCallback } from 'react';
 import { motion } from 'framer-motion';
+import {
+  MapPin,
+  Navigation,
+  Phone,
+  CheckCircle2,
+  XCircle,
+  Truck,
+  Flag,
+  AlertTriangle,
+  ShieldCheck,
+  RefreshCw,
+} from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
-import { SocketContext } from '../context/SocketContext';
+import { useSocket } from '../hooks/useSocket';
 import api from '../services/api';
 import PageWrapper from '../components/PageWrapper';
+import MissionTimeline from '../components/mission/MissionTimeline';
+import {
+  StatusPill,
+  SeverityBadge,
+  RelativeTime,
+  EmptyState,
+  Modal,
+  Toast,
+  useToast,
+  SkeletonCard,
+} from '../components/ui';
+import { MISSION_STATUS, SAFETY_STATUS, SOCKET_EVENTS } from '../constants/statuses';
 
-const STATUS_COLORS = {
-  assigned: 'bg-slate-600/20 text-slate-400',
-  accepted: 'bg-blue-600/20 text-blue-400',
-  travelling: 'bg-amber-600/20 text-amber-400',
-  reached: 'bg-emerald-600/20 text-emerald-400',
-  helping: 'bg-purple-600/20 text-purple-400',
-  completed: 'bg-green-600/20 text-green-400'
+function normalizeStatus(status) {
+  if (status === 'travelling' || status === 'in-progress') return MISSION_STATUS.EN_ROUTE;
+  if (status === 'reached' || status === 'helping') return MISSION_STATUS.ON_SITE;
+  return status || MISSION_STATUS.ASSIGNED;
+}
+
+const PRIMARY_ACTION_BY_STATUS = {
+  [MISSION_STATUS.ASSIGNED]: {
+    nextStatus: MISSION_STATUS.ACCEPTED,
+    label: 'Accept Mission',
+    icon: CheckCircle2,
+    className: 'bg-green-600 hover:bg-green-700 text-white',
+  },
+  [MISSION_STATUS.ACCEPTED]: {
+    nextStatus: MISSION_STATUS.EN_ROUTE,
+    label: 'Start Travelling',
+    icon: Truck,
+    className: 'bg-primary hover:bg-primary-dark text-white',
+  },
+  [MISSION_STATUS.EN_ROUTE]: {
+    nextStatus: MISSION_STATUS.ON_SITE,
+    label: "I've Arrived",
+    icon: MapPin,
+    className: 'bg-cyan-600 hover:bg-cyan-700 text-white',
+  },
+  [MISSION_STATUS.ON_SITE]: {
+    nextStatus: MISSION_STATUS.COMPLETED,
+    label: 'Mark Completed',
+    icon: Flag,
+    className: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+  },
 };
 
-const MISSION_STATUS_COLORS = {
-  active: 'bg-red-600/20 text-red-400',
-  'in-progress': 'bg-amber-600/20 text-amber-400',
-  resolved: 'bg-emerald-600/20 text-emerald-400',
-  cancelled: 'bg-slate-600/20 text-slate-400'
-};
-
-const MyMissions = () => {
+export default function MyMissions() {
   const [missions, setMissions] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [updatingId, setUpdatingId] = useState(null);
+  const [declineModal, setDeclineModal] = useState({ open: false, missionId: null });
+  const [declineReason, setDeclineReason] = useState('');
+
   const { user } = useContext(AuthContext);
-  const { socket } = useContext(SocketContext);
+  const { socket, onReconnect } = useSocket();
+  const { toast, showToast, hideToast } = useToast();
+
+  const fetchMissions = useCallback(async () => {
+    try {
+      const res = await api.get('/missions/mine');
+      setMissions(res.data || []);
+    } catch (err) {
+      console.error('Failed to fetch missions', err);
+      showToast('Failed to load missions', 'error');
+    } finally {
+      setLoading(false);
+    }
+  }, [showToast]);
 
   useEffect(() => {
     document.title = 'My Missions — SafeGuard';
     fetchMissions();
-  }, []);
+  }, [fetchMissions]);
 
   useEffect(() => {
-    if (!socket || !user) return;
+    return onReconnect(() => {
+      fetchMissions();
+    });
+  }, [onReconnect, fetchMissions]);
 
-    const uIdStr = user._id?.toString();
+  useEffect(() => {
+    if (!socket || !user) return undefined;
+    const uIdStr = String(user._id);
 
-    const handleMissionUpdate = (data) => {
-      const targetId = (data.mission?._id || data.missionId)?.toString();
+    const handleMissionCreated = (data) => {
+      const m = data?.mission;
+      if (!m) {
+        fetchMissions();
+        return;
+      }
+      const isMine =
+        (m.volunteer && String(m.volunteer._id || m.volunteer) === uIdStr) ||
+        (m.assignedVolunteers || []).some((v) => String(v.volunteer?._id || v.volunteer) === uIdStr);
+
+      if (isMine) {
+        setMissions((prev) => {
+          if (prev.some((item) => String(item._id) === String(m._id))) return prev;
+          return [m, ...prev];
+        });
+      }
+    };
+
+    const handleMissionStatus = (data) => {
+      const targetId = String(data?.mission?._id || data?.missionId || '');
       if (!targetId) return;
       if (data.mission) {
-        setMissions(prev => {
-          const exists = prev.some(m => m._id?.toString() === targetId);
+        setMissions((prev) => {
+          const exists = prev.some((m) => String(m._id) === targetId);
           if (exists) {
-            return prev.map(m => m._id?.toString() === targetId ? data.mission : m);
-          }
-          const isAssigned = data.mission.assignedVolunteers?.some(
-            v => (v.volunteer?._id || v.volunteer)?.toString() === uIdStr
-          );
-          if (isAssigned) {
-            return [data.mission, ...prev];
+            return prev.map((m) => (String(m._id) === targetId ? { ...m, ...data.mission } : m));
           }
           return prev;
         });
@@ -59,29 +134,11 @@ const MyMissions = () => {
       }
     };
 
-    const handleMissionCreated = (data) => {
-      if (data.mission) {
-        const isAssigned = data.mission.assignedVolunteers?.some(
-          v => (v.volunteer?._id || v.volunteer)?.toString() === uIdStr
-        );
-        if (isAssigned) {
-          setMissions(prev => {
-            if (prev.some(m => m._id?.toString() === data.mission._id?.toString())) return prev;
-            return [data.mission, ...prev];
-          });
-        }
-      }
-    };
-
-    const handleSosAssigned = () => {
-      fetchMissions();
-    };
-
     const handleSosSafety = (data) => {
       setMissions((prev) =>
         prev.map((m) => {
-          const sosId = m.sosAlert?._id || m.sosAlert;
-          if (String(sosId) !== String(data.sosId)) return m;
+          const sosId = m.sosAlert?._id || m.sosAlert || (m.sourceType === 'sos' ? m.sourceId : null);
+          if (!sosId || String(sosId) !== String(data.sosId)) return m;
           return {
             ...m,
             sosAlert: {
@@ -95,173 +152,298 @@ const MyMissions = () => {
       );
     };
 
-    socket.on('mission:updated', handleMissionUpdate);
-    socket.on('mission:status-changed', handleMissionUpdate);
-    socket.on('mission:created', handleMissionCreated);
-    socket.on('sos:assigned', handleSosAssigned);
-    socket.on('sos:safety', handleSosSafety);
+    socket.on(SOCKET_EVENTS.MISSION_CREATED, handleMissionCreated);
+    socket.on(SOCKET_EVENTS.MISSION_STATUS, handleMissionStatus);
+    socket.on('mission:updated', handleMissionStatus);
+    socket.on('mission:status-changed', handleMissionStatus);
+    socket.on('sos:assigned', fetchMissions);
+    socket.on(SOCKET_EVENTS.SOS_SAFETY, handleSosSafety);
 
     return () => {
-      socket.off('mission:updated', handleMissionUpdate);
-      socket.off('mission:status-changed', handleMissionUpdate);
-      socket.off('mission:created', handleMissionCreated);
-      socket.off('sos:assigned', handleSosAssigned);
-      socket.off('sos:safety', handleSosSafety);
+      socket.off(SOCKET_EVENTS.MISSION_CREATED, handleMissionCreated);
+      socket.off(SOCKET_EVENTS.MISSION_STATUS, handleMissionStatus);
+      socket.off('mission:updated', handleMissionStatus);
+      socket.off('mission:status-changed', handleMissionStatus);
+      socket.off('sos:assigned', fetchMissions);
+      socket.off(SOCKET_EVENTS.SOS_SAFETY, handleSosSafety);
     };
-  }, [socket, user]);
+  }, [socket, user, fetchMissions]);
 
-  const fetchMissions = async () => {
+  const updateStatus = async (missionId, status, note) => {
+    setUpdatingId(missionId);
     try {
-      const res = await api.get('/missions/my-missions');
-      setMissions(res.data || []);
+      const res = await api.patch(`/missions/${missionId}/status`, {
+        status,
+        ...(note ? { note } : {}),
+      });
+      setMissions((prev) => prev.map((m) => (String(m._id) === String(missionId) ? res.data : m)));
+      showToast(`Mission updated to ${status.replace('_', ' ')}`, 'success');
     } catch (err) {
-      console.error('Failed to fetch missions', err);
+      showToast(err.response?.data?.message || 'Failed to update mission status', 'error');
     } finally {
-      setLoading(false);
+      setUpdatingId(null);
     }
   };
 
-  const updateStatus = async (missionId, status) => {
-    try {
-      const res = await api.patch(`/missions/${missionId}/status`, { status });
-      setMissions(prev => prev.map(m => m._id === missionId ? res.data : m));
-    } catch (err) {
-      console.error('Failed to update status', err);
-    }
+  const handleConfirmDecline = async () => {
+    if (!declineModal.missionId) return;
+    await updateStatus(declineModal.missionId, MISSION_STATUS.DECLINED, declineReason.trim() || undefined);
+    setDeclineModal({ open: false, missionId: null });
+    setDeclineReason('');
   };
 
-  const openGoogleMaps = (location) => {
-    if (!location) return;
-    const lat = location.coordinates?.[1] || location.lat;
-    const lng = location.coordinates?.[0] || location.lng;
-    if (lat && lng) {
-      window.open(`https://www.google.com/maps/search/?api=1&query=${lat},${lng}`, '_blank');
+  const getCoordinates = (mission) => {
+    const loc = mission.location || mission.incident?.location || mission.sosAlert?.location;
+    if (!loc) return null;
+    const lat = loc.coordinates?.[1] ?? loc.lat;
+    const lng = loc.coordinates?.[0] ?? loc.lng;
+    if (typeof lat === 'number' && typeof lng === 'number') {
+      return { lat, lng };
     }
+    return null;
   };
 
-  const getMyVolunteerStatus = (mission) => {
+  const openGoogleMaps = (mission) => {
+    const coords = getCoordinates(mission);
+    if (!coords) {
+      showToast('Location coordinates unavailable for this mission', 'error');
+      return;
+    }
+    const url = `https://www.google.com/maps/dir/?api=1&destination=${coords.lat},${coords.lng}&travelmode=driving`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  const getVolunteerStatus = (mission) => {
+    if (mission.volunteer) {
+      return normalizeStatus(mission.status);
+    }
     const vol = mission.assignedVolunteers?.find(
-      v => (v.volunteer?._id || v.volunteer) === user?._id
+      (v) => String(v.volunteer?._id || v.volunteer) === String(user?._id)
     );
-    return vol?.status || 'assigned';
+    return normalizeStatus(vol?.status || mission.status);
   };
 
   return (
     <PageWrapper>
-      <div className="min-h-screen bg-gray-50 dark:bg-navy-light text-gray-900 dark:text-white p-6">
-        <div className="max-w-4xl mx-auto">
-          <div className="flex items-center justify-between mb-8">
+      <div className="min-h-screen bg-gray-50 dark:bg-navy-light text-gray-900 dark:text-white px-4 py-6 sm:p-6">
+        <div className="max-w-3xl mx-auto space-y-5">
+          <div className="flex items-center justify-between gap-3">
             <div>
-              <h1 className="text-3xl font-bold text-navy dark:text-white">My Missions</h1>
-              <p className="text-gray-500 dark:text-gray-400 mt-1">Track and manage your assigned emergency missions</p>
+              <h1 className="text-2xl sm:text-3xl font-bold text-navy dark:text-white">My Missions</h1>
+              <p className="text-sm text-gray-500 dark:text-gray-400 mt-0.5">
+                Accept, navigate, and update your emergency responses
+              </p>
             </div>
             <button
+              type="button"
               onClick={fetchMissions}
-              className="px-4 py-2 bg-primary text-white rounded-lg hover:bg-primary-dark transition-colors text-sm font-medium"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white dark:bg-navy border border-gray-200 dark:border-white/10 text-sm font-semibold text-navy dark:text-white hover:bg-gray-100 dark:hover:bg-white/5 transition-colors"
             >
-              Refresh
+              <RefreshCw className="w-4 h-4" />
+              <span className="hidden sm:inline">Refresh</span>
             </button>
           </div>
 
           {loading ? (
             <div className="space-y-4">
-              {[1, 2, 3].map(i => (
-                <div key={i} className="h-40 rounded-xl bg-gray-200 dark:bg-gray-700 animate-pulse" />
-              ))}
+              <SkeletonCard />
+              <SkeletonCard />
             </div>
           ) : missions.length === 0 ? (
-            <div className="text-center py-20">
-              <div className="text-6xl mb-4">🆘</div>
-              <h2 className="text-2xl font-bold text-gray-700 dark:text-white mb-2">No Missions Yet</h2>
-              <p className="text-gray-500 dark:text-gray-400">
-                When you're assigned to an emergency, your missions will appear here.
-              </p>
-            </div>
+            <EmptyState
+              icon={AlertTriangle}
+              title="No Missions Yet"
+              description="When an admin assigns you to an SOS or incident, your missions will appear here."
+            />
           ) : (
-            <div className="grid gap-4">
-              {missions.map(mission => (
-                <motion.div
-                  key={mission._id}
-                  layout
-                  initial={{ opacity: 0, y: 10 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  className="bg-white dark:bg-navy border border-gray-200 dark:border-gray-700 rounded-xl p-6 shadow-sm"
-                >
-                  <div className="flex justify-between items-start mb-4">
-                    <div>
-                      <div className="flex items-center gap-3 mb-1">
-                        <h2 className="text-lg font-bold text-navy dark:text-white">{mission.missionId}</h2>
-                        <span className={`px-3 py-0.5 rounded-full text-xs font-bold capitalize ${MISSION_STATUS_COLORS[mission.status] || ''}`}>
-                          {mission.status}
+            <div className="space-y-4">
+              {missions.map((mission) => {
+                const currentStatus = getVolunteerStatus(mission);
+                const primaryAction = PRIMARY_ACTION_BY_STATUS[currentStatus];
+                const canDecline = [MISSION_STATUS.ASSIGNED, MISSION_STATUS.ACCEPTED].includes(currentStatus);
+                const isSos = mission.sourceType === 'sos' || Boolean(mission.sosAlert);
+                const title =
+                  mission.title ||
+                  mission.incident?.title ||
+                  (isSos ? `SOS: ${mission.userName || 'Emergency'}` : mission.missionId);
+                const address =
+                  mission.address ||
+                  mission.incident?.address ||
+                  mission.sosAlert?.address ||
+                  'Location captured';
+                const priority = mission.priority || mission.incident?.severity || (isSos ? 'critical' : 'medium');
+                const safetyStatus = mission.sosAlert?.safetyStatus;
+                const safetyUpdatedAt = mission.sosAlert?.safetyUpdatedAt;
+
+                return (
+                  <motion.div
+                    key={mission._id}
+                    layout
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    className="bg-white dark:bg-navy border border-gray-200 dark:border-white/10 rounded-2xl p-5 shadow-sm space-y-4"
+                  >
+                    {/* Top row */}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-bold uppercase tracking-wider ${
+                              isSos
+                                ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+                                : 'bg-blue-500/15 text-blue-600 dark:text-blue-400'
+                            }`}
+                          >
+                            {isSos ? 'SOS' : 'Incident'}
+                          </span>
+                          <SeverityBadge severity={priority} />
+                          <StatusPill status={currentStatus} />
+                        </div>
+                        <h2 className="text-lg font-bold text-navy dark:text-white leading-snug">
+                          {title}
+                        </h2>
+                        <p className="text-sm text-gray-600 dark:text-gray-300 flex items-start gap-1.5">
+                          <MapPin className="w-4 h-4 shrink-0 mt-0.5 text-gray-400" />
+                          <span>{address}</span>
+                        </p>
+                        <div className="text-xs text-gray-400 dark:text-gray-500">
+                          <RelativeTime date={mission.createdAt} prefix="Assigned" />
+                        </div>
+                      </div>
+                    </div>
+
+                    {mission.description && (
+                      <p className="text-sm text-gray-600 dark:text-gray-300 bg-gray-50 dark:bg-white/5 rounded-xl p-3">
+                        {mission.description}
+                      </p>
+                    )}
+
+                    {/* Compact Timeline */}
+                    <MissionTimeline
+                      variant="compact"
+                      audience="volunteer"
+                      currentStatus={currentStatus}
+                      statusHistory={mission.statusHistory || []}
+                    />
+
+                    {/* Sender-safe banners */}
+                    {safetyStatus === SAFETY_STATUS.SAFE_NO_HELP && (
+                      <div className="p-3 rounded-xl bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800/50 text-xs text-green-800 dark:text-green-300 font-medium flex items-start gap-2">
+                        <ShieldCheck className="w-4 h-4 shrink-0 mt-0.5" />
+                        <span>
+                          Sender reports they are safe
+                          {safetyUpdatedAt
+                            ? ` (${new Date(safetyUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+                            : ''}
+                          . Await admin confirmation. Continue unless stood down.
                         </span>
                       </div>
-                      <p className="text-gray-500 dark:text-gray-400 text-sm">
-                        {mission.userName} — {mission.address || 'Location captured'}
-                      </p>
-                      <p className="text-gray-400 dark:text-gray-500 text-xs mt-1">
-                        {new Date(mission.createdAt).toLocaleString()}
-                      </p>
-                    </div>
-                  </div>
-
-                  {/* Current status */}
-                  <div className="flex items-center gap-2 mb-4">
-                    <span className="text-sm text-gray-500 dark:text-gray-400">Your status:</span>
-                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold capitalize ${STATUS_COLORS[getMyVolunteerStatus(mission)] || ''}`}>
-                      {getMyVolunteerStatus(mission)}
-                    </span>
-                  </div>
-
-                  {mission.sosAlert?.safetyStatus === 'safe_no_help' && (
-                    <div className="mb-4 p-3 rounded-xl bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800/50 text-xs text-green-800 dark:text-green-300 font-medium">
-                      Sender reports they are safe
-                      {mission.sosAlert.safetyUpdatedAt
-                        ? ` (${new Date(mission.sosAlert.safetyUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
-                        : ''}
-                      . Await admin confirmation. Continue unless stood down.
-                    </div>
-                  )}
-
-                  <div className="flex flex-wrap gap-3">
-                    <button
-                      onClick={() => openGoogleMaps(mission.location)}
-                      className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-lg transition-colors text-sm font-medium"
-                    >
-                      Open in Maps
-                    </button>
-
-                    {mission.status !== 'resolved' && mission.status !== 'cancelled' && (
-                      <select
-                        value={getMyVolunteerStatus(mission)}
-                        onChange={(e) => updateStatus(mission._id, e.target.value)}
-                        className="px-4 py-2 bg-gray-100 dark:bg-slate-800 border border-gray-300 dark:border-gray-600 rounded-lg text-gray-900 dark:text-white text-sm cursor-pointer focus:ring-2 focus:ring-primary outline-none"
-                      >
-                        <option value="assigned">Assigned</option>
-                        <option value="accepted">Accepted</option>
-                        <option value="travelling">Travelling</option>
-                        <option value="reached">Reached</option>
-                        <option value="helping">Helping</option>
-                        <option value="completed">Completed</option>
-                      </select>
+                    )}
+                    {safetyStatus === SAFETY_STATUS.SAFE_NEEDS_HELP && (
+                      <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/50 text-xs text-amber-800 dark:text-amber-300 font-medium">
+                        Sender reports they are safe but still need assistance.
+                      </div>
                     )}
 
-                    {mission.user?.phone && (
-                      <a
-                        href={`tel:${mission.user.phone}`}
-                        className="px-4 py-2 bg-gray-100 dark:bg-slate-800 hover:bg-gray-200 dark:hover:bg-slate-700 text-gray-700 dark:text-gray-200 rounded-lg transition-colors text-sm font-medium border border-gray-300 dark:border-gray-600"
+                    {/* Primary & Secondary Actions */}
+                    <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                      {primaryAction && (
+                        <button
+                          type="button"
+                          disabled={updatingId === mission._id}
+                          onClick={() => updateStatus(mission._id, primaryAction.nextStatus)}
+                          className={`flex-1 inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl text-sm font-bold transition-colors disabled:opacity-60 ${primaryAction.className}`}
+                        >
+                          <primaryAction.icon className="w-4 h-4" />
+                          <span>
+                            {updatingId === mission._id ? 'Updating...' : primaryAction.label}
+                          </span>
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => openGoogleMaps(mission)}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold transition-colors"
                       >
-                        Call User
-                      </a>
-                    )}
-                  </div>
-                </motion.div>
-              ))}
+                        <Navigation className="w-4 h-4" />
+                        <span>Navigate</span>
+                      </button>
+
+                      {canDecline && (
+                        <button
+                          type="button"
+                          disabled={updatingId === mission._id}
+                          onClick={() => setDeclineModal({ open: true, missionId: mission._id })}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-3 rounded-xl border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-900/20 text-sm font-semibold transition-colors"
+                        >
+                          <XCircle className="w-4 h-4" />
+                          <span>Decline</span>
+                        </button>
+                      )}
+
+                      {mission.sosAlert?.shareVolunteerContact && mission.user?.phone && (
+                        <a
+                          href={`tel:${mission.user.phone}`}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-3 rounded-xl bg-gray-100 dark:bg-white/10 hover:bg-gray-200 dark:hover:bg-white/15 text-navy dark:text-white text-sm font-semibold transition-colors"
+                        >
+                          <Phone className="w-4 h-4" />
+                          <span>Call</span>
+                        </a>
+                      )}
+                    </div>
+                  </motion.div>
+                );
+              })}
             </div>
           )}
         </div>
       </div>
+
+      {/* Decline reason modal */}
+      <Modal
+        open={declineModal.open}
+        onClose={() => {
+          setDeclineModal({ open: false, missionId: null });
+          setDeclineReason('');
+        }}
+        title="Decline Mission"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Let the admin team know why you cannot take this mission (optional).
+          </p>
+          <textarea
+            rows={3}
+            maxLength={300}
+            value={declineReason}
+            onChange={(e) => setDeclineReason(e.target.value)}
+            placeholder="e.g., Too far away, currently handling another emergency..."
+            className="w-full rounded-xl border border-gray-200 dark:border-white/10 bg-gray-50 dark:bg-navy px-3 py-2 text-sm text-navy dark:text-white focus:outline-none focus:ring-2 focus:ring-primary"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setDeclineModal({ open: false, missionId: null });
+                setDeclineReason('');
+              }}
+              className="px-4 py-2 rounded-xl text-sm font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmDecline}
+              className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold"
+            >
+              Confirm Decline
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      <Toast {...toast} onClose={hideToast} />
     </PageWrapper>
   );
-};
-
-export default MyMissions;
+}

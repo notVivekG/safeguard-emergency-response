@@ -96,6 +96,11 @@ function App() {
                 <MyMissions />
               </ProtectedRoute>
             } />
+            <Route path="/volunteer/missions" element={
+              <ProtectedRoute>
+                <MyMissions />
+              </ProtectedRoute>
+            } />
 
             <Route path="/my-sos" element={
               <ProtectedRoute>

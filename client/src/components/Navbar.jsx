@@ -122,6 +122,26 @@ const Navbar = () => {
       }, ...prev]);
     };
 
+    const handleSOSSafety = (data) => {
+      if (user?.role !== 'admin') return;
+      const label =
+        data.safetyStatus === 'safe_no_help'
+          ? 'Sender reports SAFE (no help needed)'
+          : data.safetyStatus === 'safe_needs_help'
+            ? 'Sender is safe, but still needs help'
+            : 'Sender reports STILL IN DANGER';
+      setNotifications(prev => [{
+        id: `safety-${data.sosId}-${Date.now()}`,
+        type: 'sos',
+        title: data.safetyStatus === 'in_danger' ? '🚨 SOS Priority Raised' : '🟢 SOS Safety Update',
+        body: `${label}${data.note ? ` — "${data.note}"` : ''}`,
+        time: new Date().toLocaleTimeString(),
+        read: false,
+        sosId: data.sosId,
+        createdAt: new Date().toISOString()
+      }, ...prev]);
+    };
+
     // SOS cleared/resolved — mark notification as read
     const handleSOSCleared = (data) => {
       const targetId = data.sosId || data._id;
@@ -135,6 +155,7 @@ const Navbar = () => {
     socket.on('task:assigned', handleTaskAssigned);
     socket.on('sos:assigned', handleSOSAssigned);
     socket.on('sos:alert', handleSOSAlert);
+    socket.on('sos:safety', handleSOSSafety);
     socket.on('sos:cleared', handleSOSCleared);
     socket.on('sos:resolved', handleSOSCleared);
     return () => {
@@ -143,6 +164,7 @@ const Navbar = () => {
       socket.off('task:assigned', handleTaskAssigned);
       socket.off('sos:assigned', handleSOSAssigned);
       socket.off('sos:alert', handleSOSAlert);
+      socket.off('sos:safety', handleSOSSafety);
       socket.off('sos:cleared', handleSOSCleared);
       socket.off('sos:resolved', handleSOSCleared);
     };

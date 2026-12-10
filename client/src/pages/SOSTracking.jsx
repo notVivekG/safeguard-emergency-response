@@ -15,6 +15,7 @@ import {
 import api from '../services/api';
 import { useSocket } from '../hooks/useSocket';
 import { SOCKET_EVENTS, SAFETY_STATUS, SOS_STATUS } from '../constants/statuses';
+import MissionTimeline from '../components/mission/MissionTimeline';
 import {
   StatusPill,
   Modal,
@@ -433,37 +434,15 @@ export default function SOSTracking() {
         </section>
       )}
 
-      {/* 2. Simple 5-step timeline */}
+      {/* 2. Mission timeline */}
       <section className="rounded-2xl p-5 bg-white dark:bg-navy-light border border-gray-200 dark:border-white/10">
         <h2 className="text-sm font-bold text-navy dark:text-white mb-4">Response Progress</h2>
-        <div className="space-y-3">
-          {TIMELINE_STEPS.map((step, idx) => {
-            const done = idx <= currentStepIdx && sos.status !== SOS_STATUS.CANCELLED;
-            const isCurrent = idx === currentStepIdx && !isClosed;
-            return (
-              <div key={step.key} className="flex items-center gap-3">
-                <div
-                  className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-xs font-bold ${
-                    done
-                      ? isCurrent
-                        ? 'bg-primary text-white ring-4 ring-primary/20'
-                        : 'bg-green-500 text-white'
-                      : 'bg-gray-100 text-gray-400 dark:bg-white/5 dark:text-gray-500'
-                  }`}
-                >
-                  {done && !isCurrent ? <CheckCircle2 className="w-4 h-4" /> : idx + 1}
-                </div>
-                <span
-                  className={`text-sm font-semibold ${
-                    done ? 'text-navy dark:text-white' : 'text-gray-400 dark:text-gray-500'
-                  }`}
-                >
-                  {step.label}
-                </span>
-              </div>
-            );
-          })}
-        </div>
+        <MissionTimeline
+          variant="vertical"
+          audience="sender"
+          currentStatus={sos.status}
+          statusHistory={sos.statusHistory || []}
+        />
       </section>
 
       {/* 3. Assigned Volunteers */}

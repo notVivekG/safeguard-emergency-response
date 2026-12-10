@@ -115,6 +115,28 @@ export default function setupSocketHandlers(io) {
       }
     });
 
+    // Phase 2: Join Mission room (validates admin, assigned volunteer, or parent owner)
+    socket.on('mission:join', async ({ missionId } = {}) => {
+      if (!socket.user || !missionId) return;
+      try {
+        const mission = await Mission.findById(missionId).lean();
+        if (!mission) return;
+
+        const uid = String(socket.user._id);
+        const isAdmin = socket.user.role === 'admin';
+        const isAssigned =
+          (mission.volunteer && String(mission.volunteer) === uid) ||
+          (mission.assignedVolunteers || []).some((v) => String(v.volunteer) === uid);
+        const isOwner = mission.user && String(mission.user) === uid;
+
+        if (isAdmin || isAssigned || isOwner) {
+          socket.join(`mission:${missionId}`);
+        }
+      } catch (err) {
+        console.error('mission:join error:', err.message);
+      }
+    });
+
     // Presence events (authenticated volunteers only)
     socket.on(SOCKET_EVENTS.PRESENCE_PING, () => {
       if (!socket.user) return;

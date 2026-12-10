@@ -7,6 +7,7 @@ import User from '../models/User.js';
 import Volunteer from '../models/Volunteer.js';
 import { notifyTelegramSOS } from '../services/telegram.js';
 import { sendNotification } from '../services/firebase.js';
+import { createMissionsForSource } from '../services/missionService.js';
 import { emitToUser, emitToAdmins, emitToRoom } from '../socket/socketHandlers.js';
 import { SOS_STATUS, SAFETY_STATUS, SOCKET_EVENTS } from '../constants/statuses.js';
 
@@ -271,69 +272,17 @@ export const assignVolunteersToSOS = async (req, res) => {
       return res.status(400).json({ message: 'At least one volunteer ID is required' });
     }
 
-    // Find or create linked Mission document
-    let mission = await Mission.findOne({ sosAlert: alert._id });
-    if (!mission) {
-      const missionId = alert.missionId || `MISSION-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`;
-      mission = await Mission.create({
-        missionId,
-        sosAlert: alert._id,
-        user: alert.userId,
-        userName: alert.userName,
-        location: alert.location,
-        address: alert.address,
-        status: 'active'
-      });
-      alert.missionId = missionId;
-    }
+    await createMissionsForSource({
+      io: req.io,
+      sourceType: 'sos',
+      sourceId: alert._id,
+      volunteerIds,
+      assignedBy: req.user._id,
+    });
 
-    const User = (await import('../models/User.js')).default;
-
+    // Legacy socket emits for backward compatibility
     for (const volId of volunteerIds) {
       const volIdStr = volId.toString();
-
-      // 1. Legacy assignedVolunteers (idempotent)
-      if (!alert.assignedVolunteers.some(id => id && id.toString() === volIdStr)) {
-        alert.assignedVolunteers.push(volId);
-      }
-
-      // 2. acceptedBy array (idempotent)
-      const existingAccepted = alert.acceptedBy.find(
-        v => (v.volunteer?._id || v.volunteer)?.toString() === volIdStr
-      );
-      if (!existingAccepted) {
-        alert.acceptedBy.push({
-          volunteer: volId,
-          acceptedAt: new Date(),
-          status: 'assigned'
-        });
-      }
-
-      // 3. Mission assignedVolunteers (idempotent)
-      const existingMissionVol = mission.assignedVolunteers.find(
-        v => (v.volunteer?._id || v.volunteer)?.toString() === volIdStr
-      );
-      if (!existingMissionVol) {
-        mission.assignedVolunteers.push({
-          volunteer: volId,
-          assignedAt: new Date(),
-          status: 'assigned'
-        });
-      }
-
-      // 4. Create Notification for assigned volunteer
-      await Notification.create({
-        title: '🆘 Emergency SOS Assignment',
-        body: `You have been assigned to an emergency SOS at ${alert.address || 'Location captured'}`,
-        type: 'incident',
-        isGlobal: false,
-        user: volId,
-        relatedSOS: alert._id,
-        relatedMission: mission._id,
-        link: `/missions/${mission.missionId}`
-      });
-
-      // 5. Emit socket events to volunteer's room
       const payload = {
         _id: alert._id,
         sosId: alert._id,
@@ -345,70 +294,11 @@ export const assignVolunteersToSOS = async (req, res) => {
         },
         address: alert.address,
         timestamp: alert.createdAt,
-        missionId: mission.missionId,
+        missionId: alert.missionId,
         volunteerId: volIdStr
       };
-
       req.io.to(`user_${volIdStr}`).emit('sos:assigned', payload);
       req.io.to(`user_${volIdStr}`).emit('sos:alert', payload);
-    }
-
-    const now = new Date();
-    if (alert.status === SOS_STATUS.ACTIVE) {
-      alert.acknowledgedBy = req.user._id;
-      alert.acknowledgedAt = now;
-      alert.statusHistory.push({
-        status: SOS_STATUS.ACKNOWLEDGED,
-        at: now,
-        by: req.user._id,
-        note: 'Received by team',
-      });
-    }
-    if ([SOS_STATUS.ACTIVE, SOS_STATUS.ACKNOWLEDGED].includes(alert.status)) {
-      alert.status = SOS_STATUS.ASSIGNED;
-      alert.statusHistory.push({
-        status: SOS_STATUS.ASSIGNED,
-        at: now,
-        by: req.user._id,
-        note: `Assigned ${volunteerIds.length} volunteer(s)`,
-      });
-    }
-
-    await alert.save();
-    await mission.save();
-
-    emitToUser(req.io, alert.userId, SOCKET_EVENTS.SOS_STATUS, {
-      sosId: alert._id,
-      status: alert.status,
-      at: now,
-    });
-    emitToRoom(req.io, `sos:${alert._id}`, SOCKET_EVENTS.SOS_STATUS, {
-      sosId: alert._id,
-      status: alert.status,
-      at: now,
-    });
-
-    await Notification.create({
-      title: '🛟 Help Assigned to Your SOS',
-      body: 'Emergency responders have been assigned to your SOS.',
-      type: 'incident',
-      isGlobal: false,
-      user: alert.userId,
-      relatedSOS: alert._id,
-      relatedMission: mission._id,
-      link: `/sos/${alert._id}`,
-    });
-    notifySenderPush(alert.userId, 'Help Assigned', 'Responders have been assigned to your SOS.', {
-      sosId: String(alert._id),
-    });
-
-    const populatedMission = await Mission.findById(mission._id)
-      .populate('user', 'name email phone')
-      .populate('assignedVolunteers.volunteer', 'name email phone profilePhoto');
-
-    for (const volId of volunteerIds) {
-      req.io.to(`user_${volId}`).emit('mission:created', { mission: populatedMission });
-      req.io.to(`user_${volId}`).emit('mission:updated', { mission: populatedMission });
     }
 
     const populatedAlert = await SOSAlert.findById(alert._id)
@@ -416,12 +306,11 @@ export const assignVolunteersToSOS = async (req, res) => {
       .populate('assignedVolunteers', 'name email phone')
       .populate('acceptedBy.volunteer', 'name email phone profilePhoto');
 
-    // Notify admin room of updated SOS
     req.io.to('admin_room').emit('sos:updated', populatedAlert);
 
     res.json(populatedAlert);
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(error.statusCode || 500).json({ message: error.message });
   }
 };
 
@@ -967,18 +856,35 @@ export const standDownSOS = async (req, res) => {
     }
     await alert.save();
 
-    const mission = await Mission.findOne({ sosAlert: alert._id });
-    if (mission) {
-      mission.status = 'resolved';
-      mission.resolvedAt = now;
-      mission.resolvedBy = req.user._id;
-      for (const mv of mission.assignedVolunteers || []) {
-        if (!['completed', 'declined', 'cancelled', 'stood_down'].includes(mv.status)) {
-          mv.status = 'stood_down';
+    const missions = await Mission.find({
+      $or: [{ sosAlert: alert._id }, { sourceType: 'sos', sourceId: alert._id }],
+    });
+    for (const m of missions) {
+      if (m.volunteer) {
+        if (!['completed', 'declined', 'cancelled', 'stood_down'].includes(m.status)) {
+          m.status = 'stood_down';
+          m.statusHistory.push({
+            status: 'stood_down',
+            at: now,
+            by: req.user._id,
+            note: 'Admin confirmed sender safe & stood down volunteers',
+          });
+          m.resolvedAt = now;
+          m.resolvedBy = req.user._id;
+        }
+      } else {
+        m.status = 'resolved';
+        m.resolvedAt = now;
+        m.resolvedBy = req.user._id;
+        for (const mv of m.assignedVolunteers || []) {
+          if (!['completed', 'declined', 'cancelled', 'stood_down'].includes(mv.status)) {
+            mv.status = 'stood_down';
+          }
         }
       }
-      await mission.save();
+      await m.save();
     }
+    const mission = missions[0] || null;
 
     const statusPayload = { sosId: alert._id, status: SOS_STATUS.RESOLVED, at: now, resolvedReason: 'sender_safe' };
     emitToUser(req.io, alert.userId, SOCKET_EVENTS.SOS_STATUS, statusPayload);

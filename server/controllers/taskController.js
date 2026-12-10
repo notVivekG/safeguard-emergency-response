@@ -1,10 +1,11 @@
 import Task from '../models/Task.js';
 import Incident from '../models/Incident.js';
 import Volunteer from '../models/Volunteer.js';
+import { createMissionsForSource } from '../services/missionService.js';
 
 export const createTask = async (req, res) => {
   try {
-    const { title, description, incidentId, assignedTo } = req.body;
+    const { title, description, incidentId, assignedTo, priority } = req.body;
 
     if (!title || !incidentId || !assignedTo || assignedTo.length === 0) {
       return res.status(400).json({ message: 'Title, incidentId, and at least one volunteer are required' });
@@ -22,6 +23,18 @@ export const createTask = async (req, res) => {
       assignedTo,
       assignedBy: req.user._id,
       status: 'assigned'
+    });
+
+    // Also create unified Phase 2 Mission records for each volunteer
+    await createMissionsForSource({
+      io: req.io,
+      sourceType: 'incident',
+      sourceId: incidentId,
+      volunteerIds: assignedTo,
+      assignedBy: req.user._id,
+      title,
+      description: description || '',
+      priority,
     });
 
     const populated = await Task.findById(task._id)

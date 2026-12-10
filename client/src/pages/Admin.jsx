@@ -149,35 +149,41 @@ const IncidentsTab = () => {
     if (!taskForm.title || selectedVolunteers.length === 0) return;
     setSubmitting(true);
     try {
-      const res = await api.post('/admin/tasks', {
+      const res = await api.post('/missions', {
+        sourceType: 'incident',
+        sourceId: selectedIncident._id,
+        volunteerIds: selectedVolunteers,
         title: taskForm.title,
         description: taskForm.description,
-        incidentId: selectedIncident._id,
-        assignedTo: selectedVolunteers
+        priority: selectedIncident.severity || 'medium',
       });
-      // FIX: Populate assignedTo with full volunteer objects to show names immediately
+      const createdMissions = res.data?.missions || [];
       const populatedAssignedTo = selectedVolunteers.map(id => {
         const match = volunteers.find(v => (v.user?._id ?? v.user) === id || v._id === id);
         return match?.user ?? match ?? { _id: id, name: 'Volunteer', email: '' };
       });
-      const populatedTask = {
-        ...res.data,
-        assignedTo: populatedAssignedTo
+      const newTaskEntry = {
+        _id: createdMissions[0]?._id || `mission-${Date.now()}`,
+        title: taskForm.title,
+        description: taskForm.description,
+        status: 'assigned',
+        assignedTo: populatedAssignedTo,
       };
       setIncidents(prev =>
         prev.map(inc =>
           inc._id === selectedIncident._id
             ? {
                 ...inc,
-                tasks: [...(inc.tasks || []), populatedTask]
+                status: res.data?.parentStatus || inc.status,
+                tasks: [...(inc.tasks || []), newTaskEntry]
               }
             : inc
         )
       );
-      setToast({ show: true, message: `Task assigned to ${selectedVolunteers.length} volunteer(s)`, type: 'success' });
+      setToast({ show: true, message: `Mission assigned to ${selectedVolunteers.length} volunteer(s)`, type: 'success' });
       setShowAssignModal(false);
     } catch (e) {
-      setToast({ show: true, message: e.response?.data?.message || 'Failed to assign task', type: 'error' });
+      setToast({ show: true, message: e.response?.data?.message || 'Failed to assign mission', type: 'error' });
     } finally {
       setSubmitting(false);
     }
@@ -1081,8 +1087,29 @@ const SOSAlertsTab = () => {
     if (selectedVolunteers.length === 0) return;
     setAssigning(true);
     try {
-      const res = await api.patch(`/sos/${selectedAlert._id}/assign`, { volunteerIds: selectedVolunteers });
-      setAlerts(prev => prev.map(a => a._id === selectedAlert._id ? res.data : a));
+      const res = await api.post('/missions', {
+        sourceType: 'sos',
+        sourceId: selectedAlert._id,
+        volunteerIds: selectedVolunteers,
+        priority: 'critical',
+      });
+      const assignedVolObjs = selectedVolunteers.map(id => {
+        const match = volunteers.find(v => (v.user?._id ?? v.user) === id || v._id === id);
+        return match?.user ?? match ?? { _id: id, name: 'Volunteer' };
+      });
+      setAlerts(prev => prev.map(a => {
+        if (a._id !== selectedAlert._id) return a;
+        const existingIds = new Set((a.assignedVolunteers || []).map(v => String(v._id || v)));
+        const mergedVols = [
+          ...(a.assignedVolunteers || []),
+          ...assignedVolObjs.filter(v => !existingIds.has(String(v._id || v))),
+        ];
+        return {
+          ...a,
+          status: res.data?.parentStatus || 'assigned',
+          assignedVolunteers: mergedVols,
+        };
+      }));
       setToast({ show: true, message: `Volunteer(s) assigned to SOS alert`, type: 'success' });
       setShowAssignModal(false);
     } catch (e) {

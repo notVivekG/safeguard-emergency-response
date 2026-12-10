@@ -1,10 +1,20 @@
 import express from 'express';
 import { protect } from '../middleware/auth.js';
-import { getMyMissions, getMissionById, updateMissionStatus } from '../controllers/missionController.js';
+import { admin as adminMiddleware } from '../middleware/admin.js';
+import {
+  createMissions,
+  getMyMissions,
+  getMissionsBySource,
+  getMissionById,
+  updateMissionStatus,
+} from '../controllers/missionController.js';
 
 const router = express.Router();
 
+router.post('/', protect, adminMiddleware, createMissions);
+router.get('/mine', protect, getMyMissions);
 router.get('/my-missions', protect, getMyMissions);
+router.get('/by-source/:sourceType/:sourceId', protect, getMissionsBySource);
 router.get('/:id', protect, getMissionById);
 router.patch('/:id/status', protect, updateMissionStatus);
 
