@@ -13,6 +13,7 @@ const userSchema = new mongoose.Schema({
     lng: { type: Number }
   },
   fcmToken: { type: String },
+  telegramChatId: { type: String, default: '' },
   savedContacts: [{
     name: String,
     phone: String,

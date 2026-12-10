@@ -1,5 +1,6 @@
 import User from '../models/User.js';
 import Incident from '../models/Incident.js';
+import { notifyTelegramSOS } from '../services/telegram.js';
 
 export const getProfile = async (req, res) => {
   try {
@@ -31,6 +32,9 @@ export const updateProfile = async (req, res) => {
       if (name !== undefined) user.name = name.trim();
       user.phone = req.body.phone || user.phone;
       if (req.body.location) user.location = req.body.location;
+      if (req.body.telegramChatId !== undefined) {
+        user.telegramChatId = String(req.body.telegramChatId).trim();
+      }
 
       const updatedUser = await user.save();
       res.json({
@@ -38,7 +42,8 @@ export const updateProfile = async (req, res) => {
         name: updatedUser.name,
         email: updatedUser.email,
         phone: updatedUser.phone,
-        role: updatedUser.role
+        role: updatedUser.role,
+        telegramChatId: updatedUser.telegramChatId
       });
     } else {
       res.status(404).json({ message: 'User not found' });
@@ -67,6 +72,15 @@ export const triggerSOS = async (req, res) => {
     });
 
     req.io.emit('sos:alert', incident);
+
+    notifyTelegramSOS({
+      userName: req.user.name,
+      userPhone: req.user.phone,
+      address: incident.address,
+      lat: location?.lat,
+      lng: location?.lng,
+      alertId: incident._id
+    }).catch((err) => console.error('Telegram SOS notification error:', err));
 
     res.status(201).json(incident);
   } catch (error) {

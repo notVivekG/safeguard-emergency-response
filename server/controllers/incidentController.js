@@ -1,6 +1,7 @@
 import Incident from '../models/Incident.js';
 import Task from '../models/Task.js';
 import { sendTopicNotification } from '../services/firebase.js';
+import { notifyTelegramIncident } from '../services/telegram.js';
 
 export const createIncident = async (req, res) => {
   try {
@@ -26,6 +27,19 @@ export const createIncident = async (req, res) => {
 
     // Send Firebase notification to "alerts" topic (or could be nearby based on geo)
     await sendTopicNotification('alerts', `New ${severity.toUpperCase()} Severity Alert`, `${type} reported at ${address}`);
+
+    // Notify admins via Telegram (non-blocking)
+    notifyTelegramIncident({
+      title,
+      description,
+      type,
+      severity,
+      address,
+      lat: location?.lat,
+      lng: location?.lng,
+      reporterName: req.user.name,
+      incidentId: savedIncident._id
+    }).catch((err) => console.error('Telegram incident notification error:', err));
 
     res.status(201).json(savedIncident);
   } catch (error) {

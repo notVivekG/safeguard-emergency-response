@@ -1,6 +1,7 @@
 import SOSAlert from '../models/SOSAlert.js';
 import Mission from '../models/Mission.js';
 import Notification from '../models/Notification.js';
+import { notifyTelegramSOS } from '../services/telegram.js';
 
 export const sendSOS = async (req, res) => {
   try {
@@ -62,6 +63,17 @@ export const sendSOS = async (req, res) => {
     // Emit ONLY to admin_room (never global broadcast to reporting user)
     req.io.to('admin_room').emit('sos:alert', payload);
     req.io.to('admin_room').emit('mission:created', { mission });
+
+    // Notify admins via Telegram (non-blocking)
+    notifyTelegramSOS({
+      userName: req.user.name,
+      userPhone: req.user.phone,
+      address: alert.address,
+      lat: parseFloat(lat),
+      lng: parseFloat(lng),
+      missionId,
+      alertId: alert._id
+    }).catch((err) => console.error('Telegram SOS notification error:', err));
 
     res.status(200).json({ message: 'SOS alert sent successfully', alert });
   } catch (error) {

@@ -26,7 +26,7 @@ const Dashboard = () => {
   const [loading, setLoading] = useState(true);
 
   // Profile editing state
-  const [profileForm, setProfileForm] = useState({ name: '' });
+  const [profileForm, setProfileForm] = useState({ name: '', telegramChatId: '' });
   const [profileEditing, setProfileEditing] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
 
@@ -121,8 +121,15 @@ const Dashboard = () => {
   const handleSaveProfile = async () => {
     setProfileSaving(true);
     try {
-      const res = await api.patch('/users/profile', { name: profileForm.name });
-      updateUserProfile({ name: res.data.name });
+      const payload = { name: profileForm.name };
+      if (user?.role === 'admin') {
+        payload.telegramChatId = profileForm.telegramChatId;
+      }
+      const res = await api.patch('/users/profile', payload);
+      updateUserProfile({
+        name: res.data.name,
+        telegramChatId: res.data.telegramChatId
+      });
       showToast('Profile updated successfully', 'success');
       setProfileEditing(false);
     } catch (err) {
@@ -506,12 +513,29 @@ const Dashboard = () => {
                 <input
                   type="text"
                   value={profileForm.name}
-                  onChange={(e) => setProfileForm({ name: e.target.value })}
+                  onChange={(e) => setProfileForm((prev) => ({ ...prev, name: e.target.value }))}
                   className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-navy text-navy dark:text-white outline-none focus:ring-2 focus:ring-primary"
                   placeholder="Your name"
                   maxLength={50}
                 />
               </div>
+              {user?.role === 'admin' && (
+                <div>
+                  <label className="block text-xs font-bold text-gray-600 dark:text-gray-400 mb-1">
+                    Telegram Chat ID
+                  </label>
+                  <input
+                    type="text"
+                    value={profileForm.telegramChatId}
+                    onChange={(e) => setProfileForm((prev) => ({ ...prev, telegramChatId: e.target.value }))}
+                    className="w-full px-3 py-2 border border-gray-300 dark:border-gray-700 rounded-lg text-sm bg-white dark:bg-navy text-navy dark:text-white outline-none focus:ring-2 focus:ring-primary"
+                    placeholder="e.g. 123456789"
+                  />
+                  <p className="text-[11px] text-gray-400 mt-1">
+                    Receive instant Telegram alerts for SOS &amp; incidents.
+                  </p>
+                </div>
+              )}
               <div className="flex gap-2">
                 <button
                   onClick={handleSaveProfile}
@@ -523,7 +547,10 @@ const Dashboard = () => {
                 <button
                   onClick={() => {
                     setProfileEditing(false);
-                    setProfileForm({ name: user?.name || '' });
+                    setProfileForm({
+                      name: user?.name || '',
+                      telegramChatId: user?.telegramChatId || ''
+                    });
                   }}
                   className="flex-1 min-h-[36px] bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300 rounded-lg px-3 py-2 text-xs font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
                 >
@@ -532,15 +559,28 @@ const Dashboard = () => {
               </div>
             </div>
           ) : (
-            <button
-              onClick={() => {
-                setProfileForm({ name: user?.name || '' });
-                setProfileEditing(true);
-              }}
-              className="w-full min-h-[36px] bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300 rounded-lg px-3 py-2 text-xs font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
-            >
-              Edit Profile
-            </button>
+            <div className="space-y-2">
+              {user?.role === 'admin' && (
+                <div className="text-xs text-center text-gray-500 dark:text-gray-400">
+                  Telegram:{' '}
+                  <span className="font-semibold text-navy dark:text-white">
+                    {user?.telegramChatId ? `Linked (${user.telegramChatId})` : 'Not linked'}
+                  </span>
+                </div>
+              )}
+              <button
+                onClick={() => {
+                  setProfileForm({
+                    name: user?.name || '',
+                    telegramChatId: user?.telegramChatId || ''
+                  });
+                  setProfileEditing(true);
+                }}
+                className="w-full min-h-[36px] bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300 rounded-lg px-3 py-2 text-xs font-bold hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors"
+              >
+                Edit Profile
+              </button>
+            </div>
           )}
         </div>
 
