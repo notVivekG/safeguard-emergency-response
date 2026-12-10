@@ -860,7 +860,11 @@ const SOSAlertsTab = () => {
     if (!socket) return;
 
     const handleSosAlert = (payload) => {
-      setAlerts(prev => [payload, ...prev]);
+      if (!payload?._id) return;
+      setAlerts(prev => {
+        if (prev.some(a => a._id?.toString() === payload._id.toString())) return prev;
+        return [{ ...payload, createdAt: payload.createdAt || payload.timestamp || new Date().toISOString() }, ...prev];
+      });
       setHasUnread(true);
     };
 
@@ -923,6 +927,37 @@ const SOSAlertsTab = () => {
       setAlerts(prev => prev.map(a => a._id?.toString() === updatedAlert._id.toString() ? updatedAlert : a));
     };
 
+    const handleSosSafety = (data) => {
+      if (!data?.sosId) return;
+      const targetId = data.sosId.toString();
+      setAlerts(prev => prev.map(a =>
+        a._id?.toString() === targetId
+          ? { ...a, safetyStatus: data.safetyStatus, safetyNote: data.note, safetyUpdatedAt: data.at }
+          : a
+      ));
+      const msg =
+        data.safetyStatus === 'safe_no_help'
+          ? 'Sender reports SAFE (no help needed) — ready to stand down'
+          : data.safetyStatus === 'safe_needs_help'
+            ? 'Sender reports safe, but still needs help'
+            : 'Sender reports STILL IN DANGER';
+      setToast({
+        show: true,
+        message: msg,
+        type: data.safetyStatus === 'in_danger' ? 'error' : 'success',
+      });
+    };
+
+    const handleSosStatus = (data) => {
+      if (!data?.sosId) return;
+      const targetId = data.sosId.toString();
+      setAlerts(prev => prev.map(a =>
+        a._id?.toString() === targetId
+          ? { ...a, status: data.status, resolvedReason: data.resolvedReason || a.resolvedReason }
+          : a
+      ));
+    };
+
     socket.on('sos:alert', handleSosAlert);
     socket.on('sos:cleared', handleSosCleared);
     socket.on('sos:bulk-cleared', handleSosBulkCleared);
@@ -930,6 +965,8 @@ const SOSAlertsTab = () => {
     socket.on('sos:volunteer-status-updated', handleVolunteerStatusUpdated);
     socket.on('sos:location-updated', handleLocationUpdated);
     socket.on('sos:updated', handleSosUpdated);
+    socket.on('sos:safety', handleSosSafety);
+    socket.on('sos:status', handleSosStatus);
 
     return () => {
       socket.off('sos:alert', handleSosAlert);
@@ -939,6 +976,8 @@ const SOSAlertsTab = () => {
       socket.off('sos:volunteer-status-updated', handleVolunteerStatusUpdated);
       socket.off('sos:location-updated', handleLocationUpdated);
       socket.off('sos:updated', handleSosUpdated);
+      socket.off('sos:safety', handleSosSafety);
+      socket.off('sos:status', handleSosStatus);
     };
   }, [socket]);
 
@@ -948,6 +987,16 @@ const SOSAlertsTab = () => {
       setAlerts(prev => prev.map(a => a._id === id ? { ...a, status: 'resolved' } : a));
     } catch (e) {
       console.error(e);
+    }
+  };
+
+  const handleStandDown = async (id) => {
+    try {
+      await api.post(`/sos/${id}/stand-down`);
+      setAlerts(prev => prev.map(a => a._id === id ? { ...a, status: 'resolved', resolvedReason: 'sender_safe' } : a));
+      setToast({ show: true, message: 'Volunteers stood down and SOS resolved.', type: 'success' });
+    } catch (e) {
+      setToast({ show: true, message: e.response?.data?.message || 'Failed to stand down', type: 'error' });
     }
   };
 
@@ -1167,9 +1216,21 @@ const SOSAlertsTab = () => {
                     <td className={`${tdCls} max-w-[200px] truncate`}>{alert.address || '—'}</td>
                     <td className={tdCls}>{new Date(alert.createdAt).toLocaleString()}</td>
                     <td className={tdCls}>
-                      <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase ${sosStatusColor[alert.status] || 'bg-gray-100 text-gray-850'}`}>
-                        {alert.status}
-                      </span>
+                      <div className="flex flex-col items-start gap-1">
+                        <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold uppercase ${sosStatusColor[alert.status] || 'bg-gray-100 text-gray-850'}`}>
+                          {alert.status}
+                        </span>
+                        {alert.safetyStatus === 'safe_no_help' && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300">
+                            Sender reports SAFE
+                          </span>
+                        )}
+                        {alert.safetyStatus === 'safe_needs_help' && (
+                          <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300">
+                            Safe · Needs help
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className={tdCls}>
                       {(alert.assignedVolunteers ?? []).length > 0 ? (
@@ -1187,25 +1248,34 @@ const SOSAlertsTab = () => {
                       )}
                     </td>
                     <td className={tdCls} onClick={e => e.stopPropagation()}>
-                      <div className="flex gap-2">
-                        {alert.status === 'active' && (
-                          <button
-                            onClick={() => openAssignModal(alert)}
-                            className="px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 text-xs font-bold transition-colors"
-                          >
-                            Assign
-                          </button>
+                      <div className="flex gap-2 flex-wrap">
+                        {alert.status !== 'resolved' && alert.status !== 'cancelled' && (
+                          <>
+                            <button
+                              onClick={() => openAssignModal(alert)}
+                              className="px-3 py-1.5 bg-blue-600 text-white rounded hover:bg-blue-700 text-xs font-bold transition-colors"
+                            >
+                              Assign
+                            </button>
+                            {alert.safetyStatus === 'safe_no_help' ? (
+                              <button
+                                onClick={() => handleStandDown(alert._id)}
+                                className="px-3 py-1.5 bg-emerald-600 text-white rounded hover:bg-emerald-700 text-xs font-bold transition-colors"
+                              >
+                                Confirm &amp; Stand Down
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => handleResolve(alert._id)}
+                                className="px-3 py-1.5 bg-green-600 text-white rounded hover:bg-green-700 text-xs font-bold transition-colors"
+                              >
+                                Resolve
+                              </button>
+                            )}
+                          </>
                         )}
-                        {alert.status === 'active' && (
-                          <button
-                            onClick={() => handleResolve(alert._id)}
-                            className="px-3 py-1.5 bg-green-600 text-white rounded hover:bg-green-700 text-xs font-bold transition-colors"
-                          >
-                            Resolve
-                          </button>
-                        )}
-                        {alert.status === 'resolved' && (
-                          <span className="text-xs text-gray-400">Resolved</span>
+                        {(alert.status === 'resolved' || alert.status === 'cancelled') && (
+                          <span className="text-xs text-gray-400 capitalize">{alert.status}</span>
                         )}
                       </div>
                     </td>

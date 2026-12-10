@@ -1,5 +1,7 @@
 import Mission from '../models/Mission.js';
 import SOSAlert from '../models/SOSAlert.js';
+import { emitToUser, emitToAdmins, emitToRoom } from '../socket/socketHandlers.js';
+import { SOS_STATUS, SOCKET_EVENTS } from '../constants/statuses.js';
 
 export const getMyMissions = async (req, res) => {
   try {
@@ -73,7 +75,7 @@ export const updateMissionStatus = async (req, res) => {
 
     await mission.save();
 
-    // Also update the linked SOS alert's acceptedBy
+    // Also update the linked SOS alert's acceptedBy and aggregate status
     if (mission.sosAlert) {
       const alert = await SOSAlert.findById(mission.sosAlert);
       if (alert) {
@@ -82,8 +84,57 @@ export const updateMissionStatus = async (req, res) => {
         );
         if (sosVolEntry) {
           sosVolEntry.status = status;
-          await alert.save();
         }
+
+        const statuses = (alert.acceptedBy || []).map(v => v.status);
+        let nextSosStatus = alert.status;
+        if (statuses.length > 0 && statuses.every(s => s === 'completed')) {
+          nextSosStatus = SOS_STATUS.RESOLVED;
+          alert.resolvedReason = alert.resolvedReason || 'help_arrived';
+        } else if (statuses.some(s => ['reached', 'helping', 'on_site'].includes(s))) {
+          nextSosStatus = SOS_STATUS.ON_SITE;
+        } else if (statuses.some(s => ['travelling', 'en_route'].includes(s))) {
+          nextSosStatus = SOS_STATUS.EN_ROUTE;
+        } else if (statuses.some(s => s === 'accepted')) {
+          nextSosStatus = SOS_STATUS.ASSIGNED;
+        }
+
+        const now = new Date();
+        if (nextSosStatus !== alert.status) {
+          alert.status = nextSosStatus;
+          alert.statusHistory.push({
+            status: nextSosStatus,
+            at: now,
+            by: req.user._id,
+            note: `Volunteer status: ${status}`,
+          });
+        }
+        await alert.save();
+
+        emitToUser(req.io, alert.userId, SOCKET_EVENTS.SOS_STATUS, {
+          sosId: alert._id,
+          status: alert.status,
+          at: now,
+        });
+        emitToRoom(req.io, `sos:${alert._id}`, SOCKET_EVENTS.SOS_STATUS, {
+          sosId: alert._id,
+          status: alert.status,
+          at: now,
+        });
+        emitToAdmins(req.io, SOCKET_EVENTS.SOS_STATUS, {
+          sosId: alert._id,
+          status: alert.status,
+          at: now,
+        });
+
+        const volUpdate = {
+          sosId: alert._id,
+          volunteerId: req.user._id,
+          status,
+          at: now,
+        };
+        emitToUser(req.io, alert.userId, SOCKET_EVENTS.SOS_VOLUNTEER_UPDATE, volUpdate);
+        emitToRoom(req.io, `sos:${alert._id}`, SOCKET_EVENTS.SOS_VOLUNTEER_UPDATE, volUpdate);
       }
     }
 

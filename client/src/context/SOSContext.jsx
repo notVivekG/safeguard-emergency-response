@@ -28,7 +28,7 @@ export const SOSProvider = ({ children }) => {
       if (user.role === 'user') return;
 
       setActiveSOS(data);
-      setSosHistory(prev => [data, ...prev]);
+      setSosHistory(prev => prev.some(s => String(s._id) === String(data._id)) ? prev : [data, ...prev]);
       audioService.startEmergencyAlert();
       showSOSNotification(data);
     };
@@ -36,8 +36,8 @@ export const SOSProvider = ({ children }) => {
     const handleSOSAssigned = (data) => {
       // Ignore if this SOS was created by the current user
       if (data?.userId && String(data.userId) === String(user._id)) return;
-      // If targeted to a specific volunteer, ignore if it's for someone else (unless admin)
-      if (data?.volunteerId && String(data.volunteerId) !== String(user._id) && user.role !== 'admin') return;
+      // Only show assignment popup to the targeted volunteer (never to admins assigning others)
+      if (!data?.volunteerId || String(data.volunteerId) !== String(user._id)) return;
       if (user.role === 'user') return;
 
       setActiveSOS(data);

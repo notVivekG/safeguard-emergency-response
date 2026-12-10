@@ -111,6 +111,12 @@ export const STATUS_META = Object.freeze({
     icon: 'Navigation',
     sortOrder: 5,
   },
+  travelling: {
+    label: 'En Route',
+    color: 'purple',
+    icon: 'Navigation',
+    sortOrder: 5,
+  },
   'in-progress': {
     label: 'In Progress',
     color: 'purple',
@@ -118,6 +124,18 @@ export const STATUS_META = Object.freeze({
     sortOrder: 5,
   },
   on_site: {
+    label: 'On Site',
+    color: 'cyan',
+    icon: 'MapPin',
+    sortOrder: 6,
+  },
+  reached: {
+    label: 'On Site',
+    color: 'cyan',
+    icon: 'MapPin',
+    sortOrder: 6,
+  },
+  helping: {
     label: 'On Site',
     color: 'cyan',
     icon: 'MapPin',

@@ -183,16 +183,34 @@ export default function SOSTracking() {
       fetchSOS();
     };
 
+    const handleVolunteerUpdate = (data) => {
+      if (String(data.sosId) !== String(sos._id)) return;
+      setSos((prev) =>
+        prev
+          ? {
+              ...prev,
+              volunteers: (prev.volunteers || []).map((v) =>
+                String(v.id) === String(data.volunteerId)
+                  ? { ...v, status: data.status || v.status, eta: data.eta ?? v.eta }
+                  : v
+              ),
+            }
+          : prev
+      );
+    };
+
     socket.on(SOCKET_EVENTS.SOS_STATUS, handleStatus);
     socket.on(SOCKET_EVENTS.SOS_MESSAGE, handleMessage);
     socket.on(SOCKET_EVENTS.SOS_SAFETY, handleSafety);
     socket.on(SOCKET_EVENTS.SOS_RESOLVED, handleResolved);
+    socket.on(SOCKET_EVENTS.SOS_VOLUNTEER_UPDATE, handleVolunteerUpdate);
 
     return () => {
       socket.off(SOCKET_EVENTS.SOS_STATUS, handleStatus);
       socket.off(SOCKET_EVENTS.SOS_MESSAGE, handleMessage);
       socket.off(SOCKET_EVENTS.SOS_SAFETY, handleSafety);
       socket.off(SOCKET_EVENTS.SOS_RESOLVED, handleResolved);
+      socket.off(SOCKET_EVENTS.SOS_VOLUNTEER_UPDATE, handleVolunteerUpdate);
     };
   }, [socket, connected, sos?._id, queryToken, fetchSOS, showToast]);
 
