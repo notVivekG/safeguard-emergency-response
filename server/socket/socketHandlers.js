@@ -94,6 +94,27 @@ export default function setupSocketHandlers(io) {
       socket.join(`incident_${incidentId}`);
     });
 
+    // Phase 1: Join SOS room (validates owner, admin, assigned volunteer, or trackToken)
+    socket.on(SOCKET_EVENTS.SOS_JOIN, async ({ sosId, token } = {}) => {
+      if (!sosId) return;
+      try {
+        const alert = await SOSAlert.findById(sosId).select('+trackToken').lean();
+        if (!alert) return;
+
+        const uid = socket.user ? String(socket.user._id) : null;
+        const isOwner = uid && String(alert.userId) === uid;
+        const isAdmin = socket.user?.role === 'admin';
+        const isAssigned = uid && (alert.assignedVolunteers || []).some((v) => String(v) === uid);
+        const hasValidToken = Boolean(token && alert.trackToken && token === alert.trackToken);
+
+        if (isOwner || isAdmin || isAssigned || hasValidToken) {
+          socket.join(`sos:${sosId}`);
+        }
+      } catch (err) {
+        console.error('sos:join error:', err.message);
+      }
+    });
+
     // Presence events (authenticated volunteers only)
     socket.on(SOCKET_EVENTS.PRESENCE_PING, () => {
       if (!socket.user) return;

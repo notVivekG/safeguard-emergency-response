@@ -8,6 +8,7 @@ export const getMyMissions = async (req, res) => {
     })
       .sort({ createdAt: -1 })
       .populate('user', 'name email phone')
+      .populate('sosAlert', 'safetyStatus safetyUpdatedAt safetyNote status')
       .populate('assignedVolunteers.volunteer', 'name email phone profilePhoto');
 
     res.json(missions);
@@ -20,6 +21,7 @@ export const getMissionById = async (req, res) => {
   try {
     const mission = await Mission.findById(req.params.id)
       .populate('user', 'name email phone')
+      .populate('sosAlert', 'safetyStatus safetyUpdatedAt safetyNote status')
       .populate('assignedVolunteers.volunteer', 'name email phone profilePhoto');
 
     if (!mission) {
@@ -87,6 +89,7 @@ export const updateMissionStatus = async (req, res) => {
 
     const populatedMission = await Mission.findById(mission._id)
       .populate('user', 'name email phone')
+      .populate('sosAlert', 'safetyStatus safetyUpdatedAt safetyNote status')
       .populate('assignedVolunteers.volunteer', 'name email phone profilePhoto');
 
     req.io.emit('mission:status-changed', {

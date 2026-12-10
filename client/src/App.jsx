@@ -21,6 +21,8 @@ import About from './pages/About';
 import NotFound from './pages/NotFound';
 import AuthCallback from './pages/AuthCallback';
 import MyMissions from './pages/MyMissions';
+import SOSTracking from './pages/SOSTracking';
+import MySOS from './pages/MySOS';
 import UIKitPreview from './pages/UIKitPreview';
 
 const ProtectedRoute = ({ children, requireAdmin }) => {
@@ -94,6 +96,18 @@ function App() {
                 <MyMissions />
               </ProtectedRoute>
             } />
+
+            <Route path="/my-sos" element={
+              <ProtectedRoute>
+                <MySOS />
+              </ProtectedRoute>
+            } />
+            <Route path="/sos/:id" element={
+              <ProtectedRoute>
+                <SOSTracking />
+              </ProtectedRoute>
+            } />
+            <Route path="/sos/track/:token" element={<SOSTracking />} />
 
             {import.meta.env.DEV && (
               <Route path="/ui-kit-preview" element={<UIKitPreview />} />

@@ -1,4 +1,5 @@
 import express from 'express';
+import rateLimit from 'express-rate-limit';
 import {
   sendSOS,
   getSOSAlerts,
@@ -9,13 +10,56 @@ import {
   deleteSOS,
   updateVolunteerStatus,
   getMissionBySOS,
-  updateVolunteerLocation
+  updateVolunteerLocation,
+  getMySOS,
+  getSOSTrack,
+  getSOSTrackByToken,
+  reportSafety,
+  updateSenderLocation,
+  cancelSOS,
+  acknowledgeSOS,
+  sendSOSMessage,
+  standDownSOS,
 } from '../controllers/sosController.js';
-import { protect } from '../middleware/auth.js';
+import { protect, optionalProtect } from '../middleware/auth.js';
 import { admin } from '../middleware/admin.js';
 
 const router = express.Router();
 
+const safeRateLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000, // 1 hour
+  max: 10,
+  keyGenerator: (req) => `${req.params.id}:${req.user?._id || req.ip}`,
+  message: { message: 'Too many safety updates for this SOS. Please wait before trying again.' },
+});
+
+const locationRateLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 15,
+  keyGenerator: (req) => `${req.params.id}:${req.user?._id || req.ip}`,
+  message: { message: 'Location updates are rate-limited.' },
+});
+
+const messageRateLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  message: { message: 'Too many messages sent. Please wait a moment.' },
+});
+
+// Phase 1 sender & tracking routes
+router.get('/mine', protect, getMySOS);
+router.get('/track-by-token/:token', getSOSTrackByToken);
+router.get('/:id/track', optionalProtect, getSOSTrack);
+router.post('/:id/safe', optionalProtect, safeRateLimiter, reportSafety);
+router.post('/:id/location', optionalProtect, locationRateLimiter, updateSenderLocation);
+router.post('/:id/cancel', optionalProtect, cancelSOS);
+
+// Phase 1 admin SOS lifecycle routes
+router.post('/:id/acknowledge', protect, admin, acknowledgeSOS);
+router.post('/:id/message', protect, admin, messageRateLimiter, sendSOSMessage);
+router.post('/:id/stand-down', protect, admin, standDownSOS);
+
+// Existing routes
 router.post('/', protect, sendSOS);
 router.get('/', protect, admin, getSOSAlerts);
 router.patch('/:id/resolve', protect, admin, resolveSOS);

@@ -316,6 +316,13 @@ const Navbar = () => {
                     >
                       Dashboard
                     </Link>
+                    <Link
+                      to="/my-sos"
+                      onClick={() => setDropdownOpen(false)}
+                      className="block px-4 py-2 text-sm text-gray-700 dark:text-gray-200 hover:bg-gray-100 dark:hover:bg-gray-700"
+                    >
+                      My SOS
+                    </Link>
                     {(user.role === 'volunteer' || user.role === 'admin') && (
                       <Link
                         to="/missions"

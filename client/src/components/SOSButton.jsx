@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useContext, useRef } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { AuthContext } from '../context/AuthContext';
 import api from '../services/api';
 
@@ -6,6 +7,7 @@ const COOLDOWN_SECONDS = 60;
 
 const SOSButton = () => {
   const { user } = useContext(AuthContext);
+  const navigate = useNavigate();
   const [showModal, setShowModal] = useState(false);
   const [sending, setSending] = useState(false);
   const [cooldown, setCooldown] = useState(0);
@@ -54,10 +56,14 @@ const SOSButton = () => {
         const lng = position.coords.longitude;
         try {
           const address = await reverseGeocode(lat, lng);
-          await api.post('/sos', { lat, lng, address });
+          const res = await api.post('/sos', { lat, lng, address });
           setShowModal(false);
           setCooldown(COOLDOWN_SECONDS);
-          showToast('🚨 SOS sent! Emergency responders have been alerted.', 'success');
+          if (res.data?.alert?._id) {
+            navigate(`/sos/${res.data.alert._id}`);
+          } else {
+            showToast('🚨 SOS sent! Emergency responders have been alerted.', 'success');
+          }
         } catch (err) {
           showToast(err.response?.data?.message || 'Failed to send SOS. Try again.', 'error');
         } finally {

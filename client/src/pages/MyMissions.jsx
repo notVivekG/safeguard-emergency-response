@@ -77,16 +77,36 @@ const MyMissions = () => {
       fetchMissions();
     };
 
+    const handleSosSafety = (data) => {
+      setMissions((prev) =>
+        prev.map((m) => {
+          const sosId = m.sosAlert?._id || m.sosAlert;
+          if (String(sosId) !== String(data.sosId)) return m;
+          return {
+            ...m,
+            sosAlert: {
+              ...(typeof m.sosAlert === 'object' ? m.sosAlert : { _id: sosId }),
+              safetyStatus: data.safetyStatus,
+              safetyUpdatedAt: data.at,
+              safetyNote: data.note,
+            },
+          };
+        })
+      );
+    };
+
     socket.on('mission:updated', handleMissionUpdate);
     socket.on('mission:status-changed', handleMissionUpdate);
     socket.on('mission:created', handleMissionCreated);
     socket.on('sos:assigned', handleSosAssigned);
+    socket.on('sos:safety', handleSosSafety);
 
     return () => {
       socket.off('mission:updated', handleMissionUpdate);
       socket.off('mission:status-changed', handleMissionUpdate);
       socket.off('mission:created', handleMissionCreated);
       socket.off('sos:assigned', handleSosAssigned);
+      socket.off('sos:safety', handleSosSafety);
     };
   }, [socket, user]);
 
@@ -191,6 +211,16 @@ const MyMissions = () => {
                       {getMyVolunteerStatus(mission)}
                     </span>
                   </div>
+
+                  {mission.sosAlert?.safetyStatus === 'safe_no_help' && (
+                    <div className="mb-4 p-3 rounded-xl bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800/50 text-xs text-green-800 dark:text-green-300 font-medium">
+                      Sender reports they are safe
+                      {mission.sosAlert.safetyUpdatedAt
+                        ? ` (${new Date(mission.sosAlert.safetyUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })})`
+                        : ''}
+                      . Await admin confirmation. Continue unless stood down.
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap gap-3">
                     <button
