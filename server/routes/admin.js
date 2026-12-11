@@ -11,6 +11,11 @@ import {
 } from '../controllers/adminController.js';
 import { createTask } from '../controllers/taskController.js';
 import { getAuditLogs, restoreSoftDeleted } from '../controllers/adminAuditController.js';
+import {
+  bulkDeleteIncidents,
+  bulkDeleteSOS,
+  bulkDeleteBroadcasts,
+} from '../controllers/adminBulkController.js';
 import { protect } from '../middleware/auth.js';
 import { admin as adminMiddleware } from '../middleware/admin.js';
 
@@ -30,6 +35,9 @@ router.post('/broadcast', broadcastNotification);
 router.get('/export/incidents', exportIncidentsCSV);
 router.post('/tasks', createTask);
 router.get('/audit', getAuditLogs);
+router.post('/incidents/bulk-delete', bulkDeleteIncidents);
+router.post('/sos/bulk-delete', bulkDeleteSOS);
+router.post('/broadcasts/bulk-delete', bulkDeleteBroadcasts);
 router.post('/:resource/restore', restoreSoftDeleted);
 
 export default router;

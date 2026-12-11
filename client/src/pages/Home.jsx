@@ -43,8 +43,10 @@ const Home = () => {
       setIncidents(prev => prev.map(i => i._id === updatedIncident._id ? updatedIncident : i));
     };
 
-    const handleDeletedIncident = ({ _id }) => {
-      setIncidents(prev => prev.filter(i => i._id !== _id));
+    const handleDeletedIncident = (payload) => {
+      const ids = (payload?.ids || (payload?._id ? [payload._id] : [])).map(String);
+      if (!ids.length) return;
+      setIncidents(prev => prev.filter(i => !ids.includes(String(i._id))));
     };
 
     socket.on('incident:new', handleNewIncident);

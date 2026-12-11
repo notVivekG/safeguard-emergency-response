@@ -35,6 +35,34 @@ export function consumeUndoToken(token, expectedResource) {
 }
 
 /**
+ * Resolve a bulk selection ({ ids } or { selectAllMatching, filters, excludeIds })
+ * into documents without deleting them. Used for previews and cascades.
+ * Returns { docs, totalMatching, capped }.
+ */
+export async function resolveSelectionDocs(Model, {
+  ids = [],
+  selectAllMatching = false,
+  filters = {},
+  excludeIds = [],
+} = {}) {
+  if (selectAllMatching) {
+    const excludeSet = (excludeIds || []).map(String);
+    const queryFilter = {
+      ...filters,
+      deletedAt: null,
+      ...(excludeSet.length > 0 ? { _id: { $nin: excludeSet } } : {}),
+    };
+    const totalMatching = await Model.countDocuments(queryFilter);
+    const docs = await Model.find(queryFilter).limit(ALL_MATCHING_CAP);
+    return { docs, totalMatching, capped: totalMatching > ALL_MATCHING_CAP };
+  }
+
+  const cappedIds = (ids || []).slice(0, IDS_CAP);
+  const docs = await Model.find({ _id: { $in: cappedIds }, deletedAt: null });
+  return { docs, totalMatching: docs.length, capped: (ids || []).length > IDS_CAP };
+}
+
+/**
  * Generic bulk soft-delete with per-item rules & cascade support.
  * Returns { requested, deleted, deletedIds, skipped: [{ id, label, reason }], undoToken, capped }.
  */
@@ -49,26 +77,12 @@ export async function bulkDelete({
   rules,
   getLabel = (doc) => doc.title || doc.userName || doc.name || String(doc._id),
 }) {
-  let docs = [];
-  let capped = false;
-
-  if (selectAllMatching) {
-    const excludeSet = (excludeIds || []).map(String);
-    const queryFilter = {
-      ...filters,
-      deletedAt: null,
-      ...(excludeSet.length > 0 ? { _id: { $nin: excludeSet } } : {}),
-    };
-    const totalMatching = await Model.countDocuments(queryFilter);
-    if (totalMatching > ALL_MATCHING_CAP) {
-      capped = true;
-    }
-    docs = await Model.find(queryFilter).limit(ALL_MATCHING_CAP);
-  } else {
-    const cappedIds = (ids || []).slice(0, IDS_CAP);
-    if ((ids || []).length > IDS_CAP) capped = true;
-    docs = await Model.find({ _id: { $in: cappedIds }, deletedAt: null });
-  }
+  const { docs, totalMatching, capped } = await resolveSelectionDocs(Model, {
+    ids,
+    selectAllMatching,
+    filters,
+    excludeIds,
+  });
 
   const requested = docs.length;
   const toDeleteIds = [];

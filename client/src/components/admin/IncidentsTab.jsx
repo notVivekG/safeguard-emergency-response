@@ -33,11 +33,15 @@ import {
   VolunteerAvatarStack,
   RelativeTime,
   EmptyState,
-  ConfirmDialog,
   Skeleton,
   Toast,
   useToast,
 } from '../ui';
+import { useBulkSelection } from './bulk/useBulkSelection';
+import { SelectAllCheckbox, SelectAllBanner } from './bulk/SelectAllCheckbox';
+import { BulkActionBar } from './bulk/BulkActionBar';
+import { BulkDeleteDialog } from './bulk/BulkDeleteDialog';
+import { useUndoDelete } from './bulk/useUndoDelete';
 
 const INCIDENT_COLUMNS = [
   { key: 'active', label: 'Active' },
@@ -74,7 +78,8 @@ export default function IncidentsTab() {
   const [unassignedOnly, setUnassignedOnly] = useState(() => searchParams.get('incUnassigned') === '1');
   const [sortBy, setSortBy] = useState(() => searchParams.get('incSort') || 'newest');
 
-  const [selectedIds, setSelectedIds] = useState([]);
+  const selectionRef = React.useRef(null);
+  const drawerIncIdRef = React.useRef(null);
   const [highlightedIds, setHighlightedIds] = useState({});
   const [copiedId, setCopiedId] = useState(null);
   const [openMenuId, setOpenMenuId] = useState(null);
@@ -82,8 +87,14 @@ export default function IncidentsTab() {
   // Modals & Drawers
   const [drawerIncId, setDrawerIncId] = useState(null);
   const [assignInc, setAssignInc] = useState(null);
-  const [deleteTarget, setDeleteTarget] = useState(null);
-  const [deleting, setDeleting] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteLabels, setDeleteLabels] = useState([]);
+  const [deletePayload, setDeletePayload] = useState(null);
+  const [deleteCountState, setDeleteCountState] = useState(0);
+  const [deleteAllMatching, setDeleteAllMatching] = useState(false);
+  const [deletePreview, setDeletePreview] = useState(null);
+  const [deleteResult, setDeleteResult] = useState(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [mapSelectedId, setMapSelectedId] = useState(null);
 
   const flashHighlight = useCallback((id) => {
@@ -154,20 +165,31 @@ export default function IncidentsTab() {
       flashHighlight(targetId);
     };
 
-    const handleDeleted = ({ _id }) => {
-      setIncidents((prev) => prev.filter((i) => String(i._id) !== String(_id)));
-      setSelectedIds((prev) => prev.filter((id) => String(id) !== String(_id)));
+    const handleDeleted = (payload) => {
+      const ids = (payload?.ids || (payload?._id ? [payload._id] : [])).map(String);
+      if (!ids.length) return;
+      setIncidents((prev) => prev.filter((i) => !ids.includes(String(i._id))));
+      selectionRef.current?.deselect?.(ids);
+      if (drawerIncIdRef.current && ids.includes(String(drawerIncIdRef.current))) {
+        showToast('Incident was deleted', 'info');
+      }
+    };
+
+    const handleRestored = () => {
+      fetchIncidents();
     };
 
     socket.on('incident:new', handleNew);
     socket.on('incident:updated', handleUpdated);
     socket.on('incident:deleted', handleDeleted);
+    socket.on('incident:restored', handleRestored);
     return () => {
       socket.off('incident:new', handleNew);
       socket.off('incident:updated', handleUpdated);
       socket.off('incident:deleted', handleDeleted);
+      socket.off('incident:restored', handleRestored);
     };
-  }, [socket, flashHighlight]);
+  }, [socket, flashHighlight, fetchIncidents, showToast]);
 
   const kpis = useMemo(() => {
     const open = incidents.filter((i) => i.status !== 'resolved').length;
@@ -233,6 +255,137 @@ export default function IncidentsTab() {
       });
   }, [incidents, search, statusFilters, severityFilter, typeFilter, dateRange, unassignedOnly, sortBy]);
 
+  // ── Bulk selection & safe delete ──────────────────────────────
+  const filteredIds = useMemo(() => filteredIncidents.map((i) => i._id), [filteredIncidents]);
+  const selectionFiltersKey = useMemo(
+    () => JSON.stringify([search, statusFilters, severityFilter, typeFilter, dateRange, unassignedOnly]),
+    [search, statusFilters, severityFilter, typeFilter, dateRange, unassignedOnly]
+  );
+  const selection = useBulkSelection({
+    pageIds: filteredIds,
+    total: filteredIncidents.length,
+    filtersKey: selectionFiltersKey,
+  });
+  useEffect(() => {
+    selectionRef.current = selection;
+  });
+
+  const { triggerUndoToast } = useUndoDelete({
+    resource: 'incidents',
+    showToast,
+    onRestored: () => fetchIncidents(),
+  });
+
+  const buildSelectionPayload = useCallback((extra = {}) => {
+    const filters = {
+      q: search,
+      status: statusFilters,
+      severity: severityFilter,
+      type: typeFilter,
+      dateRange,
+      unassigned: unassignedOnly,
+    };
+    const coversAll =
+      selection.allMatching ||
+      (filteredIncidents.length > 0 && selection.selectedIds.length === filteredIncidents.length);
+    if (coversAll) {
+      return {
+        selectAllMatching: true,
+        filters,
+        excludeIds: selection.allMatching ? selection.excludeIds : [],
+        ...extra,
+      };
+    }
+    return { ids: selection.selectedIds, ...extra };
+  }, [selection, filteredIncidents.length, search, statusFilters, severityFilter, typeFilter, dateRange, unassignedOnly]);
+
+  const openDeleteDialog = useCallback(async (payload, labels = [], count = 0, allMatching = false) => {
+    setDeleteLabels(labels);
+    setDeleteCountState(count);
+    setDeleteAllMatching(allMatching);
+    setDeleteResult(null);
+    setDeletePreview(null);
+    setDeletePayload({ ...payload, preview: true });
+    setDeleteOpen(true);
+    try {
+      const { data } = await api.post('/admin/incidents/bulk-delete', { ...payload, preview: true });
+      setDeletePreview(data);
+    } catch {
+      // Preview is best-effort; the confirm call will surface real errors
+    }
+  }, []);
+
+  const openBulkDelete = useCallback(() => {
+    const labels = filteredIncidents
+      .filter((i) => selection.isSelected(i._id))
+      .slice(0, 8)
+      .map((i) => i.title || String(i._id));
+    const payload = buildSelectionPayload();
+    openDeleteDialog(payload, labels, selection.count, Boolean(payload.selectAllMatching));
+  }, [filteredIncidents, selection, buildSelectionPayload, openDeleteDialog]);
+
+  const openSingleDelete = useCallback(
+    (inc) => {
+      openDeleteDialog({ ids: [String(inc._id)] }, [inc.title || String(inc._id)], 1, false);
+    },
+    [openDeleteDialog]
+  );
+
+  const confirmBulkDelete = useCallback(async () => {
+    if (!deletePayload) return;
+    const payload = { ...deletePayload };
+    delete payload.preview;
+    setBulkDeleting(true);
+    try {
+      const { data } = await api.post('/admin/incidents/bulk-delete', payload);
+      setBulkDeleting(false);
+      selection.clear();
+      if (data.undoToken) {
+        triggerUndoToast({ deletedCount: data.deleted, undoToken: data.undoToken });
+      }
+      if (data.deleted > 0) {
+        showToast(
+          data.meta?.cancelledMissions
+            ? `Deleted ${data.deleted} incident(s) · ${data.meta.cancelledMissions} mission(s) cancelled`
+            : `Deleted ${data.deleted} incident(s)`,
+          data.skipped?.length ? 'warning' : 'success'
+        );
+      }
+      if (data.skipped?.length || data.capped) {
+        setDeleteResult(data);
+      } else {
+        setDeleteOpen(false);
+      }
+    } catch (err) {
+      setBulkDeleting(false);
+      showToast(err.response?.data?.message || 'Failed to delete incidents', 'error');
+    }
+  }, [deletePayload, selection, triggerUndoToast, showToast]);
+
+  const deleteCount = deleteResult ? deleteResult.deleted : deleteCountState;
+  const deleteWarnings = [];
+  if (deletePreview?.openMissions) {
+    deleteWarnings.push(
+      `This will cancel ${deletePreview.openMissions} active mission(s) and notify ${deletePreview.volunteers} volunteer(s).`
+    );
+  }
+  deleteWarnings.push('Deleted incidents are soft-deleted and can be restored for 30 days.');
+
+  const handleTableKeyDown = useCallback(
+    (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        selection.selectPage();
+      } else if (e.key === 'Delete' && selection.count > 0) {
+        e.preventDefault();
+        openBulkDelete();
+      }
+    },
+    [selection, openBulkDelete]
+  );
+
   const handleStatusChange = async (id, nextStatus) => {
     const prev = incidents;
     setIncidents((list) => list.map((i) => (String(i._id) === String(id) ? { ...i, status: nextStatus } : i)));
@@ -245,30 +398,15 @@ export default function IncidentsTab() {
     }
   };
 
-  const handleDelete = async () => {
-    if (!deleteTarget) return;
-    setDeleting(true);
-    try {
-      await api.delete(`/incidents/${deleteTarget._id}`);
-      setIncidents((prev) => prev.filter((i) => String(i._id) !== String(deleteTarget._id)));
-      setDeleteTarget(null);
-      showToast('Incident deleted', 'success');
-    } catch (err) {
-      showToast(err.response?.data?.message || 'Failed to delete incident', 'error');
-    } finally {
-      setDeleting(false);
-    }
-  };
-
   const handleBulkResolve = async () => {
-    for (const id of selectedIds) {
+    for (const id of selection.selectedIds) {
       await handleStatusChange(id, 'resolved');
     }
-    setSelectedIds([]);
+    selection.clear();
   };
 
   const handleExportSelected = () => {
-    const rows = incidents.filter((i) => selectedIds.includes(i._id));
+    const rows = filteredIncidents.filter((i) => selection.isSelected(i._id));
     const csv = [
       ['ID', 'Title', 'Type', 'Severity', 'Status', 'Address', 'CreatedAt'].join(','),
       ...rows.map((r) =>
@@ -321,6 +459,10 @@ export default function IncidentsTab() {
     () => incidents.find((i) => String(i._id) === String(drawerIncId)) || null,
     [incidents, drawerIncId]
   );
+
+  useEffect(() => {
+    drawerIncIdRef.current = drawerIncId;
+  }, [drawerIncId]);
 
   const mapTargetInc = useMemo(
     () => filteredIncidents.find((i) => String(i._id) === String(mapSelectedId)) || filteredIncidents[0] || null,
@@ -468,10 +610,29 @@ export default function IncidentsTab() {
           description="Try clearing a filter chip or changing the severity/type filter."
         />
       ) : view === 'table' ? (
-        <div className="space-y-2.5">
+        <div className="space-y-2.5" tabIndex={0} onKeyDown={handleTableKeyDown}>
+          <div className="flex items-center gap-3 px-1">
+            <SelectAllCheckbox
+              checked={selection.isAllPageSelected}
+              indeterminate={selection.isIndeterminate}
+              onChange={selection.togglePage}
+              ariaLabel="Select all incidents on this page"
+            />
+            <span className="text-xs font-semibold text-gray-500 dark:text-gray-400" aria-live="polite">
+              {selection.count > 0 ? `${selection.count} selected` : 'Select incidents'}
+            </span>
+          </div>
+          <SelectAllBanner
+            pageCount={filteredIncidents.length}
+            totalCount={filteredIncidents.length}
+            isAllPageSelected={selection.isAllPageSelected}
+            allMatching={selection.allMatching}
+            onSelectAllMatching={selection.selectAllMatching}
+            onClear={selection.clear}
+          />
           <AnimatePresence initial={false}>
             {filteredIncidents.map((inc) => {
-              const isSelected = selectedIds.includes(inc._id);
+              const isSelected = selection.isSelected(inc._id);
               const isHighlighted = Boolean(highlightedIds[String(inc._id)]);
               const vols = buildVolunteerStack(inc);
               const isUnassigned = vols.length === 0;
@@ -504,12 +665,12 @@ export default function IncidentsTab() {
                       <input
                         type="checkbox"
                         checked={isSelected}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={() =>
-                          setSelectedIds((prev) =>
-                            prev.includes(inc._id) ? prev.filter((i) => i !== inc._id) : [...prev, inc._id]
-                          )
-                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          selection.toggle(inc._id, e.shiftKey);
+                        }}
+                        onChange={() => {}}
+                        aria-label={`Select ${inc.title || 'incident'}`}
                         className="mt-1 rounded text-primary focus:ring-primary"
                       />
                       <div className="min-w-0 flex-1 space-y-1">
@@ -633,7 +794,7 @@ export default function IncidentsTab() {
                               type="button"
                               onClick={() => {
                                 setOpenMenuId(null);
-                                setDeleteTarget(inc);
+                                openSingleDelete(inc);
                               }}
                               className="w-full text-left px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-600 flex items-center gap-2"
                             >
@@ -739,32 +900,15 @@ export default function IncidentsTab() {
       )}
 
       {/* Floating Bulk Action Bar */}
-      {selectedIds.length > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-2xl bg-navy dark:bg-navy-light text-white border border-white/15 shadow-2xl flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-bold px-2">{selectedIds.length} selected</span>
-          <button
-            type="button"
-            onClick={handleBulkResolve}
-            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 font-bold"
-          >
-            Resolve
-          </button>
-          <button
-            type="button"
-            onClick={handleExportSelected}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 font-semibold"
-          >
-            <Download className="w-3.5 h-3.5" /> Export
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelectedIds([])}
-            className="px-2.5 py-1.5 rounded-xl text-gray-300 hover:text-white"
-          >
-            Clear
-          </button>
-        </div>
-      )}
+      <BulkActionBar
+        count={selection.count}
+        onClear={selection.clear}
+        actions={[
+          { key: 'resolve', label: 'Resolve', icon: CheckCircle2, onClick: handleBulkResolve },
+          { key: 'export', label: 'Export', icon: Download, onClick: handleExportSelected },
+          { key: 'delete', label: 'Delete', icon: Trash2, variant: 'danger', onClick: openBulkDelete },
+        ]}
+      />
 
       {/* Shared Detail Drawer */}
       <CaseDetailDrawer
@@ -800,17 +944,17 @@ export default function IncidentsTab() {
         onError={(msg) => showToast(msg, 'error')}
       />
 
-      {/* Delete ConfirmDialog requiring incident title */}
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={handleDelete}
-        title="Delete Incident?"
-        description="This permanently removes the incident and its history."
-        requireText={deleteTarget?.title || ''}
-        confirmLabel="Delete Incident"
-        variant="danger"
-        loading={deleting}
+      {/* Bulk / single delete dialog with preview, typed confirm & undo */}
+      <BulkDeleteDialog
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={confirmBulkDelete}
+        count={deleteCount}
+        allMatching={deleteAllMatching}
+        previewLabels={deleteLabels}
+        warnings={deleteWarnings}
+        loading={bulkDeleting}
+        result={deleteResult}
       />
 
       <Toast {...toast} onClose={hideToast} />

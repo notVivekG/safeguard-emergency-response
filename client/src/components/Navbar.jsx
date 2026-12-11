@@ -41,22 +41,24 @@ const Navbar = () => {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  const fetchBroadcasts = React.useCallback(() => {
+    if (!user) return;
+    api.get('/notifications/broadcasts').then(res => {
+      const existing = (res.data || []).map(n => ({
+        id: n._id,
+        title: '📢 ' + n.title,
+        body: n.body,
+        time: new Date(n.createdAt).toLocaleTimeString(),
+        read: n.read || false
+      }));
+      setNotifications(existing);
+    }).catch(() => {});
+  }, [user]);
+
   // Fetch persisted broadcast notifications on mount
   useEffect(() => {
-    if (!user) return;
-    import('../services/api').then(({ default: api }) => {
-      api.get('/notifications/broadcasts').then(res => {
-        const existing = (res.data || []).map(n => ({
-          id: n._id,
-          title: '📢 ' + n.title,
-          body: n.body,
-          time: new Date(n.createdAt).toLocaleTimeString(),
-          read: n.read || false
-        }));
-        setNotifications(existing);
-      }).catch(() => {});
-    });
-  }, [user]);
+    fetchBroadcasts();
+  }, [fetchBroadcasts]);
 
   // Real-time notifications via socket
   useEffect(() => {
@@ -142,6 +144,16 @@ const Navbar = () => {
       }, ...prev]);
     };
 
+    // Broadcast deleted/restored — keep the bell list in sync
+    const handleBroadcastDeleted = ({ ids } = {}) => {
+      const idSet = new Set((ids || []).map(String));
+      if (!idSet.size) return;
+      setNotifications(prev => prev.filter(n => !idSet.has(String(n.id))));
+    };
+    const handleBroadcastRestored = () => {
+      fetchBroadcasts();
+    };
+
     // SOS cleared/resolved — mark notification as read
     const handleSOSCleared = (data) => {
       const targetId = data.sosId || data._id;
@@ -158,6 +170,8 @@ const Navbar = () => {
     socket.on('sos:safety', handleSOSSafety);
     socket.on('sos:cleared', handleSOSCleared);
     socket.on('sos:resolved', handleSOSCleared);
+    socket.on('broadcast:deleted', handleBroadcastDeleted);
+    socket.on('broadcast:restored', handleBroadcastRestored);
     return () => {
       socket.off('incident:new', handleNewIncident);
       socket.off('broadcast:new', handleBroadcast);
@@ -167,8 +181,10 @@ const Navbar = () => {
       socket.off('sos:safety', handleSOSSafety);
       socket.off('sos:cleared', handleSOSCleared);
       socket.off('sos:resolved', handleSOSCleared);
+      socket.off('broadcast:deleted', handleBroadcastDeleted);
+      socket.off('broadcast:restored', handleBroadcastRestored);
     };
-  }, [socket]);
+  }, [socket, fetchBroadcasts]);
 
   // Close mobile menu on route change
   useEffect(() => {

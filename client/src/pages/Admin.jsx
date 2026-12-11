@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useContext } from 'react';
+import React, { useState, useEffect, useContext, useMemo, useCallback } from 'react';
 import { motion } from 'framer-motion';
+import { Trash2 } from 'lucide-react';
 import { SocketContext } from '../context/SocketContext';
 import api from '../services/api';
 import PageWrapper from '../components/PageWrapper';
@@ -7,7 +8,12 @@ import Toast from '../components/Toast';
 import IncidentsTab from '../components/admin/IncidentsTab';
 import SOSAlertsTab from '../components/admin/SOSAlertsTab';
 import { usePresence } from '../hooks/usePresence';
-import { PresenceDot, FilterChip } from '../components/ui';
+import { PresenceDot, FilterChip, SearchInput, Toast as UiToast, useToast } from '../components/ui';
+import { useBulkSelection } from '../components/admin/bulk/useBulkSelection';
+import { SelectAllCheckbox, SelectAllBanner } from '../components/admin/bulk/SelectAllCheckbox';
+import { BulkActionBar } from '../components/admin/bulk/BulkActionBar';
+import { BulkDeleteDialog } from '../components/admin/bulk/BulkDeleteDialog';
+import { useUndoDelete } from '../components/admin/bulk/useUndoDelete';
 
 // ── Shared table styles ────────────────────────────────────────────
 const thCls = 'px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider';
@@ -86,13 +92,27 @@ const UsersTab = () => {
 
 // ── Broadcast Tab ─────────────────────────────────────────────────
 const BroadcastTab = () => {
+  const { socket } = useContext(SocketContext);
+  const { toast, showToast, hideToast } = useToast();
   const [form, setForm] = useState({ title: '', message: '' });
   const [sending, setSending] = useState(false);
   const [success, setSuccess] = useState(false);
   const [broadcasts, setBroadcasts] = useState([]);
   const [loadingHistory, setLoadingHistory] = useState(true);
+  const [search, setSearch] = useState('');
+  const [dateRange, setDateRange] = useState('all');
 
-  const fetchBroadcasts = async () => {
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteLabels, setDeleteLabels] = useState([]);
+  const [deletePayload, setDeletePayload] = useState(null);
+  const [deleteCountState, setDeleteCountState] = useState(0);
+  const [deleteAllMatching, setDeleteAllMatching] = useState(false);
+  const [deleteResult, setDeleteResult] = useState(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  const selectionRef = React.useRef(null);
+
+  const fetchBroadcasts = useCallback(async () => {
     try {
       const { data } = await api.get('/notifications/broadcasts');
       setBroadcasts(data || []);
@@ -101,11 +121,136 @@ const BroadcastTab = () => {
     } finally {
       setLoadingHistory(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchBroadcasts();
+  }, [fetchBroadcasts]);
+
+  // Live sync: remove broadcasts deleted anywhere, refetch on restore
+  useEffect(() => {
+    if (!socket) return undefined;
+    const handleDeleted = (payload) => {
+      const ids = (payload?.ids || []).map(String);
+      if (!ids.length) return;
+      setBroadcasts((prev) => prev.filter((b) => !ids.includes(String(b._id))));
+      selectionRef.current?.deselect?.(ids);
+    };
+    const handleRestored = () => fetchBroadcasts();
+    socket.on('broadcast:deleted', handleDeleted);
+    socket.on('broadcast:restored', handleRestored);
+    return () => {
+      socket.off('broadcast:deleted', handleDeleted);
+      socket.off('broadcast:restored', handleRestored);
+    };
+  }, [socket, fetchBroadcasts]);
+
+  const filteredBroadcasts = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    const now = Date.now();
+    const cutoff =
+      dateRange === 'today' ? now - 86400000
+      : dateRange === '7d' ? now - 7 * 86400000
+      : dateRange === '30d' ? now - 30 * 86400000
+      : 0;
+    return broadcasts.filter((b) => {
+      if (q && !b.title?.toLowerCase().includes(q) && !b.body?.toLowerCase().includes(q)) return false;
+      if (cutoff && new Date(b.createdAt).getTime() < cutoff) return false;
+      return true;
+    });
+  }, [broadcasts, search, dateRange]);
+
+  const filteredIds = useMemo(() => filteredBroadcasts.map((b) => b._id), [filteredBroadcasts]);
+  const selection = useBulkSelection({
+    pageIds: filteredIds,
+    total: filteredBroadcasts.length,
+    filtersKey: JSON.stringify([search, dateRange]),
+  });
+  useEffect(() => {
+    selectionRef.current = selection;
+  });
+
+  const { triggerUndoToast } = useUndoDelete({
+    resource: 'broadcasts',
+    showToast,
+    onRestored: () => fetchBroadcasts(),
+  });
+
+  const buildSelectionPayload = useCallback((extra = {}) => {
+    const filters = { q: search, dateRange };
+    const coversAll =
+      selection.allMatching ||
+      (filteredBroadcasts.length > 0 && selection.selectedIds.length === filteredBroadcasts.length);
+    if (coversAll) {
+      return {
+        selectAllMatching: true,
+        filters,
+        excludeIds: selection.allMatching ? selection.excludeIds : [],
+        ...extra,
+      };
+    }
+    return { ids: selection.selectedIds, ...extra };
+  }, [selection, filteredBroadcasts.length, search, dateRange]);
+
+  const openDeleteDialog = useCallback(async (payload, labels = [], count = 0, allMatching = false) => {
+    setDeleteLabels(labels);
+    setDeleteCountState(count);
+    setDeleteAllMatching(allMatching);
+    setDeleteResult(null);
+    setDeletePayload({ ...payload, preview: true });
+    setDeleteOpen(true);
+    try {
+      await api.post('/admin/broadcasts/bulk-delete', { ...payload, preview: true });
+    } catch {
+      // Preview is best-effort
+    }
   }, []);
+
+  const openBulkDelete = useCallback(() => {
+    const labels = filteredBroadcasts
+      .filter((b) => selection.isSelected(b._id))
+      .slice(0, 8)
+      .map((b) => b.title || String(b._id));
+    const payload = buildSelectionPayload();
+    openDeleteDialog(payload, labels, selection.count, Boolean(payload.selectAllMatching));
+  }, [filteredBroadcasts, selection, buildSelectionPayload, openDeleteDialog]);
+
+  const openSingleDelete = useCallback(
+    (item) => openDeleteDialog({ ids: [String(item._id)] }, [item.title || String(item._id)], 1, false),
+    [openDeleteDialog]
+  );
+
+  const confirmBulkDelete = useCallback(async () => {
+    if (!deletePayload) return;
+    const payload = { ...deletePayload };
+    delete payload.preview;
+    setBulkDeleting(true);
+    try {
+      const { data } = await api.post('/admin/broadcasts/bulk-delete', payload);
+      setBulkDeleting(false);
+      selection.clear();
+      if (data.undoToken) {
+        triggerUndoToast({ deletedCount: data.deleted, undoToken: data.undoToken });
+      }
+      if (data.deleted > 0) {
+        showToast(`Deleted ${data.deleted} broadcast(s)`, data.skipped?.length ? 'warning' : 'success');
+      }
+      if (data.skipped?.length || data.capped) {
+        setDeleteResult(data);
+      } else {
+        setDeleteOpen(false);
+      }
+    } catch (err) {
+      setBulkDeleting(false);
+      showToast(err.response?.data?.message || 'Failed to delete broadcasts', 'error');
+    }
+  }, [deletePayload, selection, triggerUndoToast, showToast]);
+
+  const deleteCount = deleteResult ? deleteResult.deleted : deleteCountState;
+  const deleteWarnings = [
+    'Push notifications that were already delivered cannot be recalled.',
+    'Deleted broadcasts are removed from the public alerts feed and notification bells.',
+  ];
 
   const handleSend = async () => {
     if (!form.title || !form.message) return alert('Please fill title and message');
@@ -120,16 +265,6 @@ const BroadcastTab = () => {
       alert(e.response?.data?.message || 'Failed to send broadcast');
     } finally {
       setSending(false);
-    }
-  };
-
-  const handleDeleteBroadcast = async (id) => {
-    if (!window.confirm('Delete this broadcast?')) return;
-    try {
-      await api.delete(`/notifications/${id}`);
-      setBroadcasts(prev => prev.filter(item => item._id !== id));
-    } catch (e) {
-      alert(e.response?.data?.message || 'Failed to delete broadcast');
     }
   };
 
@@ -173,33 +308,97 @@ const BroadcastTab = () => {
         </button>
       </div>
       <div className="mt-8">
-        <h3 className="text-lg font-bold text-navy dark:text-white mb-3">Broadcast History</h3>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-3">
+          <h3 className="text-lg font-bold text-navy dark:text-white">Broadcast History</h3>
+          <div className="flex items-center gap-2">
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder="Search broadcasts..."
+              className="w-full sm:w-48"
+            />
+            <select
+              value={dateRange}
+              onChange={(e) => setDateRange(e.target.value)}
+              className="px-2.5 py-1.5 rounded-xl border border-gray-200 dark:border-white/10 bg-white dark:bg-navy text-xs font-semibold text-navy dark:text-white"
+            >
+              <option value="all">All dates</option>
+              <option value="today">Today</option>
+              <option value="7d">Last 7 days</option>
+              <option value="30d">Last 30 days</option>
+            </select>
+          </div>
+        </div>
+
+        {!loadingHistory && filteredBroadcasts.length > 0 && (
+          <div className="space-y-2 mb-3">
+            <div className="flex items-center gap-3 px-1">
+              <SelectAllCheckbox
+                checked={selection.isAllPageSelected}
+                indeterminate={selection.isIndeterminate}
+                onChange={selection.togglePage}
+                ariaLabel="Select all broadcasts on this page"
+              />
+              <span className="text-xs font-semibold text-gray-500 dark:text-gray-400" aria-live="polite">
+                {selection.count > 0 ? `${selection.count} selected` : 'Select broadcasts'}
+              </span>
+            </div>
+            <SelectAllBanner
+              pageCount={filteredBroadcasts.length}
+              totalCount={filteredBroadcasts.length}
+              isAllPageSelected={selection.isAllPageSelected}
+              allMatching={selection.allMatching}
+              onSelectAllMatching={selection.selectAllMatching}
+              onClear={selection.clear}
+            />
+          </div>
+        )}
+
         {loadingHistory ? (
           <div className="space-y-3">
             {[1, 2, 3].map((item) => (
               <div key={item} className="h-24 rounded-lg bg-gray-200 animate-pulse dark:bg-gray-700" />
             ))}
           </div>
-        ) : broadcasts.length === 0 ? (
-          <div className="text-sm text-gray-400">No broadcasts yet.</div>
+        ) : filteredBroadcasts.length === 0 ? (
+          <div className="text-sm text-gray-400">
+            {broadcasts.length === 0 ? 'No broadcasts yet.' : 'No broadcasts match your filters.'}
+          </div>
         ) : (
           <div className="space-y-3">
-            {broadcasts.map(item => (
+            {filteredBroadcasts.map(item => (
               <div
                 key={item._id}
-                className="p-4 rounded-lg border border-gray-200 dark:border-gray-700 bg-gray-50 dark:bg-navy"
+                className={`p-4 rounded-lg border bg-gray-50 dark:bg-navy transition-colors ${
+                  selection.isSelected(item._id)
+                    ? 'border-primary ring-1 ring-primary'
+                    : 'border-gray-200 dark:border-gray-700'
+                }`}
               >
                 <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="font-semibold text-navy dark:text-white">{item.title}</p>
-                    <p className="text-sm text-gray-600 dark:text-gray-300 mt-1 break-words">{item.body}</p>
-                    <p className="text-xs text-gray-400 mt-2">{new Date(item.createdAt).toLocaleString()}</p>
+                  <div className="flex items-start gap-3 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={selection.isSelected(item._id)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        selection.toggle(item._id, e.shiftKey);
+                      }}
+                      onChange={() => {}}
+                      aria-label={`Select broadcast ${item.title || ''}`}
+                      className="mt-1 rounded text-primary focus:ring-primary"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-semibold text-navy dark:text-white">{item.title}</p>
+                      <p className="text-sm text-gray-600 dark:text-gray-300 mt-1 break-words">{item.body}</p>
+                      <p className="text-xs text-gray-400 mt-2">{new Date(item.createdAt).toLocaleString()}</p>
+                    </div>
                   </div>
                   <button
-                    onClick={() => handleDeleteBroadcast(item._id)}
-                    className="min-h-[44px] shrink-0 rounded bg-red-100 px-3 py-1 text-xs font-bold text-red-600 transition-colors hover:bg-red-200"
+                    onClick={() => openSingleDelete(item)}
+                    className="min-h-[44px] shrink-0 rounded bg-red-100 px-3 py-1 text-xs font-bold text-red-600 transition-colors hover:bg-red-200 inline-flex items-center gap-1"
                   >
-                    Delete
+                    <Trash2 className="w-3.5 h-3.5" /> Delete
                   </button>
                 </div>
               </div>
@@ -207,6 +406,28 @@ const BroadcastTab = () => {
           </div>
         )}
       </div>
+
+      <BulkActionBar
+        count={selection.count}
+        onClear={selection.clear}
+        actions={[
+          { key: 'delete', label: 'Delete', icon: Trash2, variant: 'danger', onClick: openBulkDelete },
+        ]}
+      />
+
+      <BulkDeleteDialog
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        onConfirm={confirmBulkDelete}
+        count={deleteCount}
+        allMatching={deleteAllMatching}
+        previewLabels={deleteLabels}
+        warnings={deleteWarnings}
+        loading={bulkDeleting}
+        result={deleteResult}
+      />
+
+      <UiToast {...toast} onClose={hideToast} />
     </div>
   );
 };

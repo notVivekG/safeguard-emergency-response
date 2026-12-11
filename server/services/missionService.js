@@ -553,3 +553,129 @@ export async function transitionMissionStatus({ io, missionId, nextStatus, actor
 
   return populated;
 }
+
+const CASCADE_OPEN_STATUSES = new Set([
+  ...OPEN_MISSION_STATUSES,
+  'active',
+  'in-progress',
+  'travelling',
+  'reached',
+  'helping',
+]);
+
+/**
+ * Cancel all open missions belonging to the given source(s) (incident or SOS).
+ * Notifies each assigned volunteer (bell + FCM + mission:status socket) and admins.
+ * Returns { cancelledMissions, volunteerIds }.
+ */
+export async function cancelMissionsForSources(io, {
+  sourceType,
+  sourceIds = [],
+  actorId,
+  reason = 'Source deleted',
+  notifyVolunteers = true,
+}) {
+  if (!sourceType || !Array.isArray(sourceIds) || sourceIds.length === 0) {
+    return { cancelledMissions: 0, volunteerIds: [] };
+  }
+
+  const idList = sourceIds.map(String);
+  const orClauses = [{ sourceType, sourceId: { $in: idList } }];
+  if (sourceType === 'sos') {
+    orClauses.push({ sosAlert: { $in: idList } });
+  }
+
+  const candidates = await Mission.find({ $or: orClauses }).lean();
+  const now = new Date();
+  const volunteerIds = new Set();
+  let cancelledMissions = 0;
+
+  for (const m of candidates) {
+    const isOpen = CASCADE_OPEN_STATUSES.has(m.status) ||
+      (m.assignedVolunteers || []).some((v) => CASCADE_OPEN_STATUSES.has(v.status));
+    if (!isOpen) continue;
+
+    const mission = await Mission.findById(m._id);
+    if (!mission) continue;
+
+    if (mission.volunteer) {
+      if (!CASCADE_OPEN_STATUSES.has(mission.status)) continue;
+      mission.status = MISSION_STATUS.CANCELLED;
+      mission.statusHistory.push({
+        status: MISSION_STATUS.CANCELLED,
+        at: now,
+        by: actorId,
+        note: reason,
+      });
+      mission.resolvedAt = now;
+      mission.resolvedBy = actorId;
+      mission.volunteerLocation = undefined;
+      mission.etaSeconds = undefined;
+      mission.distanceMeters = undefined;
+      mission.etaUpdatedAt = undefined;
+      clearTrackingStateForMission(mission._id);
+      volunteerIds.add(String(mission.volunteer));
+    } else {
+      // Legacy multi-volunteer mission document
+      let touched = false;
+      for (const v of mission.assignedVolunteers || []) {
+        if (CASCADE_OPEN_STATUSES.has(v.status)) {
+          v.status = 'cancelled';
+          touched = true;
+          if (v.volunteer) volunteerIds.add(String(v.volunteer));
+        }
+      }
+      if (!touched) continue;
+      mission.status = 'cancelled';
+      mission.statusHistory.push({
+        status: 'cancelled',
+        at: now,
+        by: actorId,
+        note: reason,
+      });
+      mission.resolvedAt = now;
+      mission.resolvedBy = actorId;
+    }
+
+    await mission.save();
+    cancelledMissions += 1;
+
+    const statusPayload = {
+      missionId: mission._id,
+      mission: mission.toObject ? mission.toObject() : mission,
+      sourceType,
+      sourceId: mission.sourceId || mission.sosAlert || null,
+      status: MISSION_STATUS.CANCELLED,
+      at: now,
+    };
+    emitToAdmins(io, SOCKET_EVENTS.MISSION_STATUS, statusPayload);
+    emitToRoom(io, `mission:${mission._id}`, SOCKET_EVENTS.MISSION_STATUS, statusPayload);
+    if (mission.volunteer) {
+      emitToUser(io, mission.volunteer, SOCKET_EVENTS.MISSION_STATUS, statusPayload);
+    }
+    for (const v of mission.assignedVolunteers || []) {
+      if (v.volunteer) emitToUser(io, v.volunteer, SOCKET_EVENTS.MISSION_STATUS, statusPayload);
+    }
+  }
+
+  if (notifyVolunteers && volunteerIds.size > 0) {
+    const body =
+      sourceType === 'sos'
+        ? 'An SOS alert was closed by an administrator. This mission has been cancelled.'
+        : 'The incident this mission belonged to was deleted. This mission has been cancelled.';
+    const title = sourceType === 'sos' ? 'SOS Mission Cancelled' : 'Mission Cancelled';
+    const link = '/volunteer/missions';
+    await Promise.all(
+      [...volunteerIds].map((vid) =>
+        sendUserNotification(vid, {
+          title,
+          body,
+          link,
+          data: { sourceType, cancelled: 'true' },
+        })
+      )
+    );
+  }
+
+  return { cancelledMissions, volunteerIds: [...volunteerIds] };
+}

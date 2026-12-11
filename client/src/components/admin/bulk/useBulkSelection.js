@@ -110,6 +110,19 @@ export function useBulkSelection({ pageIds = [], total = 0, filtersKey = '' } = 
     }
   }, [allMatching, normalizedPageIds, selectedSet, clear]);
 
+  // Remove specific ids from the explicit selection (e.g. after they were deleted
+  // via socket). Does not touch excludeSet — in allMatching mode the server-side
+  // total shrinks on refetch, keeping the count correct.
+  const deselect = useCallback((idsOrId) => {
+    const keys = (Array.isArray(idsOrId) ? idsOrId : [idsOrId]).map(String);
+    if (!keys.length) return;
+    setSelectedSet((prev) => {
+      const next = new Set(prev);
+      keys.forEach((k) => next.delete(k));
+      return next;
+    });
+  }, []);
+
   const selectAllMatching = useCallback(() => {
     setAllMatching(true);
     setExcludeSet(new Set());
@@ -142,6 +155,7 @@ export function useBulkSelection({ pageIds = [], total = 0, filtersKey = '' } = 
     toggle,
     selectPage,
     togglePage,
+    deselect,
     selectAllMatching,
     clear,
     isAllPageSelected,

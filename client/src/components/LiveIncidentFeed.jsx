@@ -26,8 +26,10 @@ const LiveIncidentFeed = ({ incidents: propIncidents, loading: propLoading }) =>
       setIncidents(prev => [incident, ...prev].slice(0, 10));
     };
 
-    const handleDeletedIncident = ({ _id }) => {
-      setIncidents(prev => prev.filter(i => i._id !== _id));
+    const handleDeletedIncident = (payload) => {
+      const ids = (payload?.ids || (payload?._id ? [payload._id] : [])).map(String);
+      if (!ids.length) return;
+      setIncidents(prev => prev.filter(i => !ids.includes(String(i._id))));
     };
 
     const handleUpdatedIncident = (updated) => {

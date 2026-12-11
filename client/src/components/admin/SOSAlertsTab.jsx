@@ -23,7 +23,7 @@ import api from '../../services/api';
 import { SocketContext } from '../../context/SocketContext';
 import { usePresence } from '../../hooks/usePresence';
 import { audioService } from '../../services/audioService';
-import { SOS_STATUS, SAFETY_STATUS, SOCKET_EVENTS } from '../../constants/statuses';
+import { SAFETY_STATUS, SOCKET_EVENTS } from '../../constants/statuses';
 import MissionTimeline from '../mission/MissionTimeline';
 import LiveMissionMap from '../map/LiveMissionMap';
 import AssignVolunteersModal from './AssignVolunteersModal';
@@ -36,11 +36,15 @@ import {
   VolunteerAvatarStack,
   RelativeTime,
   EmptyState,
-  ConfirmDialog,
   Skeleton,
   Toast,
   useToast,
 } from '../ui';
+import { useBulkSelection } from './bulk/useBulkSelection';
+import { SelectAllCheckbox, SelectAllBanner } from './bulk/SelectAllCheckbox';
+import { BulkActionBar } from './bulk/BulkActionBar';
+import { BulkDeleteDialog } from './bulk/BulkDeleteDialog';
+import { useUndoDelete } from './bulk/useUndoDelete';
 
 const SOS_COLUMNS = [
   { key: 'active', label: 'Active' },
@@ -94,7 +98,8 @@ export default function SOSAlertsTab() {
     }
   });
 
-  const [selectedIds, setSelectedIds] = useState([]);
+  const selectionRef = React.useRef(null);
+  const drawerAlertIdRef = React.useRef(null);
   const [highlightedIds, setHighlightedIds] = useState({});
   const [copiedId, setCopiedId] = useState(null);
   const [openMenuId, setOpenMenuId] = useState(null);
@@ -102,8 +107,15 @@ export default function SOSAlertsTab() {
   // Modals & Drawers
   const [drawerAlertId, setDrawerAlertId] = useState(null);
   const [assignAlert, setAssignAlert] = useState(null);
-  const [deleteTarget, setDeleteTarget] = useState(null);
-  const [deleting, setDeleting] = useState(false);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteLabels, setDeleteLabels] = useState([]);
+  const [deletePayload, setDeletePayload] = useState(null);
+  const [deleteCountState, setDeleteCountState] = useState(0);
+  const [deleteAllMatching, setDeleteAllMatching] = useState(false);
+  const [deletePreview, setDeletePreview] = useState(null);
+  const [deleteResult, setDeleteResult] = useState(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [forceLive, setForceLive] = useState(false);
   const [mapSelectedId, setMapSelectedId] = useState(null);
 
   const flashHighlight = useCallback((id) => {
@@ -204,9 +216,18 @@ export default function SOSAlertsTab() {
       flashHighlight(updated._id);
     };
 
-    const handleSosDeleted = ({ sosId }) => {
-      setAlerts((prev) => prev.filter((a) => String(a._id) !== String(sosId)));
-      setSelectedIds((prev) => prev.filter((id) => String(id) !== String(sosId)));
+    const handleSosDeleted = (payload) => {
+      const ids = (payload?.ids || (payload?.sosId ? [payload.sosId] : [])).map(String);
+      if (!ids.length) return;
+      setAlerts((prev) => prev.filter((a) => !ids.includes(String(a._id))));
+      selectionRef.current?.deselect?.(ids);
+      if (drawerAlertIdRef.current && ids.includes(String(drawerAlertIdRef.current))) {
+        showToast('SOS alert was deleted', 'info');
+      }
+    };
+
+    const handleSosRestored = () => {
+      fetchAlerts();
     };
 
     socket.on(SOCKET_EVENTS.SOS_ALERT, handleSosAlert);
@@ -214,6 +235,7 @@ export default function SOSAlertsTab() {
     socket.on(SOCKET_EVENTS.SOS_SAFETY, handleSosSafety);
     socket.on('sos:updated', handleSosUpdated);
     socket.on('sos:deleted', handleSosDeleted);
+    socket.on('sos:restored', handleSosRestored);
 
     return () => {
       socket.off(SOCKET_EVENTS.SOS_ALERT, handleSosAlert);
@@ -221,8 +243,9 @@ export default function SOSAlertsTab() {
       socket.off(SOCKET_EVENTS.SOS_SAFETY, handleSosSafety);
       socket.off('sos:updated', handleSosUpdated);
       socket.off('sos:deleted', handleSosDeleted);
+      socket.off('sos:restored', handleSosRestored);
     };
-  }, [socket, muted, flashHighlight, showToast]);
+  }, [socket, muted, flashHighlight, showToast, fetchAlerts]);
 
   const toggleMute = () => {
     const next = !muted;
@@ -299,6 +322,150 @@ export default function SOSAlertsTab() {
       });
   }, [alerts, search, statusFilters, dateRange, unassignedOnly, safeOnly, sortBy]);
 
+  // ── Bulk selection & safe delete ──────────────────────────────
+  const filteredIds = useMemo(() => filteredAlerts.map((a) => a._id), [filteredAlerts]);
+  const selectionFiltersKey = useMemo(
+    () => JSON.stringify([search, statusFilters, dateRange, unassignedOnly, safeOnly]),
+    [search, statusFilters, dateRange, unassignedOnly, safeOnly]
+  );
+  const selection = useBulkSelection({
+    pageIds: filteredIds,
+    total: filteredAlerts.length,
+    filtersKey: selectionFiltersKey,
+  });
+  useEffect(() => {
+    selectionRef.current = selection;
+  });
+
+  const { triggerUndoToast } = useUndoDelete({
+    resource: 'sos',
+    showToast,
+    onRestored: () => fetchAlerts(),
+  });
+
+  const buildSelectionPayload = useCallback((extra = {}) => {
+    const filters = {
+      q: search,
+      status: statusFilters,
+      dateRange,
+      unassigned: unassignedOnly,
+      safeOnly,
+    };
+    const coversAll =
+      selection.allMatching ||
+      (filteredAlerts.length > 0 && selection.selectedIds.length === filteredAlerts.length);
+    if (coversAll) {
+      return {
+        selectAllMatching: true,
+        filters,
+        excludeIds: selection.allMatching ? selection.excludeIds : [],
+        ...extra,
+      };
+    }
+    return { ids: selection.selectedIds, ...extra };
+  }, [selection, filteredAlerts.length, search, statusFilters, dateRange, unassignedOnly, safeOnly]);
+
+  const openDeleteDialog = useCallback(async (payload, labels = [], count = 0, allMatching = false) => {
+    setForceLive(false);
+    setDeleteLabels(labels);
+    setDeleteCountState(count);
+    setDeleteAllMatching(allMatching);
+    setDeleteResult(null);
+    setDeletePreview(null);
+    setDeletePayload({ ...payload, preview: true });
+    setDeleteOpen(true);
+    try {
+      const { data } = await api.post('/admin/sos/bulk-delete', { ...payload, preview: true });
+      setDeletePreview(data);
+    } catch {
+      // Preview is best-effort; the confirm call will surface real errors
+    }
+  }, []);
+
+  const openBulkDelete = useCallback(() => {
+    const labels = filteredAlerts
+      .filter((a) => selection.isSelected(a._id))
+      .slice(0, 8)
+      .map((a) => a.userName || String(a._id));
+    const payload = buildSelectionPayload();
+    openDeleteDialog(payload, labels, selection.count, Boolean(payload.selectAllMatching));
+  }, [filteredAlerts, selection, buildSelectionPayload, openDeleteDialog]);
+
+  const openSingleDelete = useCallback(
+    (alert) => {
+      openDeleteDialog({ ids: [String(alert._id)] }, [alert.userName || String(alert._id)], 1, false);
+    },
+    [openDeleteDialog]
+  );
+
+  const confirmBulkDelete = useCallback(async () => {
+    if (!deletePayload) return;
+    const payload = { ...deletePayload };
+    delete payload.preview;
+    setBulkDeleting(true);
+    try {
+      const { data } = await api.post('/admin/sos/bulk-delete', { ...payload, force: forceLive });
+      setBulkDeleting(false);
+      selection.clear();
+      setForceLive(false);
+      if (data.undoToken) {
+        triggerUndoToast({ deletedCount: data.deleted, undoToken: data.undoToken });
+      }
+      if (data.deleted > 0) {
+        showToast(
+          data.meta?.cancelledMissions
+            ? `Deleted ${data.deleted} SOS alert(s) · ${data.meta.cancelledMissions} mission(s) cancelled`
+            : `Deleted ${data.deleted} SOS alert(s)`,
+          data.skipped?.length ? 'warning' : 'success'
+        );
+      } else if (data.skipped?.length) {
+        showToast('Live SOS alerts cannot be deleted while active', 'warning');
+      }
+      if (data.skipped?.length || data.capped) {
+        setDeleteResult(data);
+      } else {
+        setDeleteOpen(false);
+      }
+    } catch (err) {
+      setBulkDeleting(false);
+      showToast(err.response?.data?.message || 'Failed to delete SOS alerts', 'error');
+    }
+  }, [deletePayload, forceLive, selection, triggerUndoToast, showToast]);
+
+  const liveSelectedCount = useMemo(() => {
+    if (!deletePreview?.live) return 0;
+    return deletePreview.live;
+  }, [deletePreview]);
+
+  const deleteCount = deleteResult ? deleteResult.deleted : deleteCountState;
+  const deleteWarnings = [];
+  if (deletePreview?.live && !forceLive) {
+    deleteWarnings.push(
+      `${deletePreview.live} selected alert(s) are still live and will be skipped. Tick the option below to delete them anyway.`
+    );
+  }
+  if (deletePreview?.openMissions) {
+    deleteWarnings.push(
+      `Forced deletion will cancel ${deletePreview.openMissions} mission(s) and notify ${deletePreview.volunteers} volunteer(s).`
+    );
+  }
+  deleteWarnings.push('Deleted SOS alerts are soft-deleted and can be restored for 30 days.');
+
+  const handleTableKeyDown = useCallback(
+    (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        selection.selectPage();
+      } else if (e.key === 'Delete' && selection.count > 0) {
+        e.preventDefault();
+        openBulkDelete();
+      }
+    },
+    [selection, openBulkDelete]
+  );
+
   // Actions with optimistic UI + rollback
   const handleAcknowledge = async (id) => {
     const prevAlerts = alerts;
@@ -336,21 +503,6 @@ export default function SOSAlertsTab() {
     }
   };
 
-  const handleDelete = async () => {
-    if (!deleteTarget) return;
-    setDeleting(true);
-    try {
-      await api.delete(`/sos/${deleteTarget._id}`);
-      setAlerts((prev) => prev.filter((a) => String(a._id) !== String(deleteTarget._id)));
-      setDeleteTarget(null);
-      showToast('SOS alert deleted', 'success');
-    } catch (err) {
-      showToast(err.response?.data?.message || 'Failed to delete SOS', 'error');
-    } finally {
-      setDeleting(false);
-    }
-  };
-
   const handleBoardMove = async (alert, targetStatus) => {
     const allowed = ALLOWED_BOARD_MOVES[alert.status] || [];
     if (!allowed.includes(targetStatus)) {
@@ -362,22 +514,22 @@ export default function SOSAlertsTab() {
   };
 
   const handleBulkResolve = async () => {
-    for (const id of selectedIds) {
+    for (const id of selection.selectedIds) {
       await handleResolve(id);
     }
-    setSelectedIds([]);
+    selection.clear();
   };
 
   const handleBulkAcknowledge = async () => {
-    for (const id of selectedIds) {
+    for (const id of selection.selectedIds) {
       const item = alerts.find((a) => String(a._id) === String(id));
       if (item?.status === 'active') await handleAcknowledge(id);
     }
-    setSelectedIds([]);
+    selection.clear();
   };
 
   const handleExportSelected = () => {
-    const rows = alerts.filter((a) => selectedIds.includes(a._id));
+    const rows = filteredAlerts.filter((a) => selection.isSelected(a._id));
     const csv = [
       ['ID', 'Name', 'Status', 'Safety', 'Address', 'CreatedAt'].join(','),
       ...rows.map((r) =>
@@ -411,6 +563,10 @@ export default function SOSAlertsTab() {
     () => alerts.find((a) => String(a._id) === String(drawerAlertId)) || null,
     [alerts, drawerAlertId]
   );
+
+  useEffect(() => {
+    drawerAlertIdRef.current = drawerAlertId;
+  }, [drawerAlertId]);
 
   const buildVolunteerStack = (alert) => {
     return (alert.assignedVolunteers || []).map((v) => {
@@ -559,10 +715,29 @@ export default function SOSAlertsTab() {
           description="Try clearing a filter chip or changing the date range."
         />
       ) : view === 'table' ? (
-        <div className="space-y-2.5">
+        <div className="space-y-2.5" tabIndex={0} onKeyDown={handleTableKeyDown}>
+          <div className="flex items-center gap-3 px-1">
+            <SelectAllCheckbox
+              checked={selection.isAllPageSelected}
+              indeterminate={selection.isIndeterminate}
+              onChange={selection.togglePage}
+              ariaLabel="Select all SOS alerts on this page"
+            />
+            <span className="text-xs font-semibold text-gray-500 dark:text-gray-400" aria-live="polite">
+              {selection.count > 0 ? `${selection.count} selected` : 'Select SOS alerts'}
+            </span>
+          </div>
+          <SelectAllBanner
+            pageCount={filteredAlerts.length}
+            totalCount={filteredAlerts.length}
+            isAllPageSelected={selection.isAllPageSelected}
+            allMatching={selection.allMatching}
+            onSelectAllMatching={selection.selectAllMatching}
+            onClear={selection.clear}
+          />
           <AnimatePresence initial={false}>
             {filteredAlerts.map((alert) => {
-              const isSelected = selectedIds.includes(alert._id);
+              const isSelected = selection.isSelected(alert._id);
               const isHighlighted = Boolean(highlightedIds[String(alert._id)]);
               const ageMin = Math.floor((Date.now() - new Date(alert.createdAt).getTime()) / 60000);
               const isUnackUrgent = alert.status === 'active' && ageMin >= 2;
@@ -610,12 +785,12 @@ export default function SOSAlertsTab() {
                       <input
                         type="checkbox"
                         checked={isSelected}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={() =>
-                          setSelectedIds((prev) =>
-                            prev.includes(alert._id) ? prev.filter((i) => i !== alert._id) : [...prev, alert._id]
-                          )
-                        }
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          selection.toggle(alert._id, e.shiftKey);
+                        }}
+                        onChange={() => {}}
+                        aria-label={`Select SOS from ${alert.userName || 'user'}`}
                         className="mt-1 rounded text-primary focus:ring-primary"
                       />
                       <div className="min-w-0 flex-1 space-y-1">
@@ -745,7 +920,7 @@ export default function SOSAlertsTab() {
                               type="button"
                               onClick={() => {
                                 setOpenMenuId(null);
-                                setDeleteTarget(alert);
+                                openSingleDelete(alert);
                               }}
                               className="w-full text-left px-3 py-2 hover:bg-red-50 dark:hover:bg-red-950/30 text-red-600 flex items-center gap-2"
                             >
@@ -853,39 +1028,16 @@ export default function SOSAlertsTab() {
       )}
 
       {/* Floating Bulk Action Bar */}
-      {selectedIds.length > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 rounded-2xl bg-navy dark:bg-navy-light text-white border border-white/15 shadow-2xl flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-bold px-2">{selectedIds.length} selected</span>
-          <button
-            type="button"
-            onClick={handleBulkAcknowledge}
-            className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 font-bold"
-          >
-            Mark acknowledged
-          </button>
-          <button
-            type="button"
-            onClick={handleBulkResolve}
-            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 font-bold"
-          >
-            Resolve
-          </button>
-          <button
-            type="button"
-            onClick={handleExportSelected}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 font-semibold"
-          >
-            <Download className="w-3.5 h-3.5" /> Export
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelectedIds([])}
-            className="px-2.5 py-1.5 rounded-xl text-gray-300 hover:text-white"
-          >
-            Clear
-          </button>
-        </div>
-      )}
+      <BulkActionBar
+        count={selection.count}
+        onClear={selection.clear}
+        actions={[
+          { key: 'ack', label: 'Mark acknowledged', icon: Volume2, onClick: handleBulkAcknowledge },
+          { key: 'resolve', label: 'Resolve', icon: CheckCircle2, onClick: handleBulkResolve },
+          { key: 'export', label: 'Export', icon: Download, onClick: handleExportSelected },
+          { key: 'delete', label: 'Delete', icon: Trash2, variant: 'danger', onClick: openBulkDelete },
+        ]}
+      />
 
       {/* Shared Detail Drawer */}
       <CaseDetailDrawer
@@ -923,16 +1075,30 @@ export default function SOSAlertsTab() {
         onError={(msg) => showToast(msg, 'error')}
       />
 
-      {/* Delete ConfirmDialog */}
-      <ConfirmDialog
-        open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={handleDelete}
-        title="Delete SOS Alert?"
-        description={`This will permanently delete the SOS alert from ${deleteTarget?.userName || 'this user'}.`}
-        confirmLabel="Delete SOS"
-        variant="danger"
-        loading={deleting}
+      {/* Bulk / single delete dialog with live-alert protection */}
+      <BulkDeleteDialog
+        open={deleteOpen}
+        onClose={() => {
+          setDeleteOpen(false);
+          setForceLive(false);
+        }}
+        onConfirm={confirmBulkDelete}
+        count={deleteCount}
+        allMatching={deleteAllMatching}
+        previewLabels={deleteLabels}
+        warnings={deleteWarnings}
+        extraCheckbox={
+          liveSelectedCount > 0
+            ? {
+                label: `Also delete ${liveSelectedCount} live SOS alert(s) (cancels their missions and notifies senders)`,
+                checked: forceLive,
+                onChange: setForceLive,
+                forceTypedDelete: true,
+              }
+            : null
+        }
+        loading={bulkDeleting}
+        result={deleteResult}
       />
 
       <Toast {...toast} onClose={hideToast} />

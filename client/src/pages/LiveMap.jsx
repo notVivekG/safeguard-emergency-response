@@ -43,8 +43,10 @@ const LiveMap = () => {
     socket.on('incident:updated', (updated) => {
       setIncidents(prev => prev.map(i => i._id === updated._id ? updated : i));
     });
-    socket.on('incident:deleted', ({ _id }) => {
-      setIncidents(prev => prev.filter(i => i._id !== _id));
+    socket.on('incident:deleted', (payload) => {
+      const ids = payload?.ids || (payload?._id ? [payload._id] : []);
+      if (!ids.length) return;
+      setIncidents(prev => prev.filter(i => !ids.map(String).includes(String(i._id))));
     });
 
     const handleMissionLocation = (data) => {
