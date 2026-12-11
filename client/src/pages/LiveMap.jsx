@@ -1,14 +1,12 @@
-import React, { useState, useEffect, useContext, useCallback } from 'react';
+import React, { useState, useEffect, useContext } from 'react';
 import MapView from '../components/MapView';
 import useIncidents from '../hooks/useIncidents';
 import IncidentCard from '../components/IncidentCard';
 import Toast from '../components/Toast';
-import NearestSheltersSheet from '../components/map/NearestSheltersSheet';
 import { SocketContext } from '../context/SocketContext';
 import { AuthContext } from '../context/AuthContext';
 import api from '../services/api';
-import { SOCKET_EVENTS, SHELTER_TYPE } from '../constants/statuses';
-import { SHELTER_TYPE_META, formatShelterDistance, formatShelterEta } from '../utils/shelterHelpers';
+import { SOCKET_EVENTS } from '../constants/statuses';
 import useGeolocation from '../hooks/useGeolocation';
 import PageWrapper from '../components/PageWrapper';
 
@@ -19,15 +17,6 @@ const LiveMap = () => {
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [showVolunteers, setShowVolunteers] = useState(false);
   const [missionVolunteers, setMissionVolunteers] = useState([]);
-  const [showShelters, setShowShelters] = useState(true);
-  const [shelterTypeFilter, setShelterTypeFilter] = useState('');
-  const [shelters, setShelters] = useState([]);
-  const [nearestOpen, setNearestOpen] = useState(false);
-  const [nearestShelters, setNearestShelters] = useState([]);
-  const [nearestLoading, setNearestLoading] = useState(false);
-  const [nearestError, setNearestError] = useState('');
-  const [routeMode, setRouteMode] = useState('driving');
-  const [activeShelterRoute, setActiveShelterRoute] = useState(null);
   const [showSidebar, setShowSidebar] = useState(false);
   const { socket } = useContext(SocketContext);
   const { user } = useContext(AuthContext);
@@ -97,15 +86,6 @@ const LiveMap = () => {
     socket.on(SOCKET_EVENTS.MISSION_VOLUNTEER_OFFLINE, handleVolOffline);
     socket.on(SOCKET_EVENTS.MISSION_VOLUNTEER_ONLINE, handleVolOnline);
 
-    const handleShelterUpdated = () => {
-      if (showShelters) {
-        api.get('/shelters', { params: shelterTypeFilter ? { type: shelterTypeFilter } : {} })
-          .then((res) => setShelters(res.data || []))
-          .catch(() => {});
-      }
-    };
-    socket.on(SOCKET_EVENTS.SHELTER_UPDATED, handleShelterUpdated);
-
     return () => {
       socket.off('incident:new');
       socket.off('incident:updated');
@@ -113,90 +93,8 @@ const LiveMap = () => {
       socket.off(SOCKET_EVENTS.MISSION_LOCATION, handleMissionLocation);
       socket.off(SOCKET_EVENTS.MISSION_VOLUNTEER_OFFLINE, handleVolOffline);
       socket.off(SOCKET_EVENTS.MISSION_VOLUNTEER_ONLINE, handleVolOnline);
-      socket.off(SOCKET_EVENTS.SHELTER_UPDATED, handleShelterUpdated);
     };
-  }, [socket, isAdmin, showShelters, shelterTypeFilter]);
-
-  useEffect(() => {
-    if (!showShelters) return;
-    api.get('/shelters', { params: shelterTypeFilter ? { type: shelterTypeFilter } : {} })
-      .then((res) => setShelters(res.data || []))
-      .catch(() => {});
-  }, [showShelters, shelterTypeFilter]);
-
-  const fetchNearestForCoords = useCallback(async (lat, lng, type = shelterTypeFilter) => {
-    setNearestLoading(true);
-    setNearestError('');
-    try {
-      const res = await api.get('/shelters/nearest', {
-        params: { lat, lng, limit: 5, ...(type ? { type } : {}) },
-      });
-      setNearestShelters(res.data || []);
-      if (!showShelters) setShowShelters(true);
-    } catch (err) {
-      setNearestError(err.response?.data?.message || 'Failed to find nearest safe places.');
-    } finally {
-      setNearestLoading(false);
-    }
-  }, [shelterTypeFilter, showShelters]);
-
-  const handleFindNearest = () => {
-    setNearestOpen(true);
-    if (userLocation?.lat != null && userLocation?.lng != null) {
-      fetchNearestForCoords(userLocation.lat, userLocation.lng);
-      return;
-    }
-    if (!('geolocation' in navigator)) {
-      setNearestError('Geolocation is not supported by your browser.');
-      return;
-    }
-    setNearestLoading(true);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        fetchNearestForCoords(pos.coords.latitude, pos.coords.longitude);
-      },
-      () => {
-        setNearestLoading(false);
-        setNearestError('Please allow location access to find the nearest safe place.');
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
-  };
-
-  const handleShowShelterRoute = useCallback(async (shelter, mode = routeMode) => {
-    const fromLat = userLocation?.lat;
-    const fromLng = userLocation?.lng;
-    const [toLng, toLat] = shelter.location?.coordinates || [];
-    if (fromLat == null || fromLng == null) {
-      setToastMsg('Allow location access to display an in-app route.');
-      return;
-    }
-    try {
-      const isDbId = shelter._id && !String(shelter._id).startsWith('osm-');
-      const res = await api.get('/shelters/route', {
-        params: {
-          fromLat,
-          fromLng,
-          ...(isDbId ? { toId: shelter._id } : { toLat, toLng }),
-          mode,
-        },
-      });
-      setActiveShelterRoute({
-        shelter,
-        mode,
-        ...res.data,
-      });
-    } catch {
-      setToastMsg('Could not compute route right now.');
-    }
-  }, [userLocation, routeMode]);
-
-  const handleRouteModeChange = (nextMode) => {
-    setRouteMode(nextMode);
-    if (activeShelterRoute?.shelter) {
-      handleShowShelterRoute(activeShelterRoute.shelter, nextMode);
-    }
-  };
+  }, [socket, isAdmin]);
 
   useEffect(() => {
     if (!isAdmin || !showVolunteers) return;
@@ -285,115 +183,27 @@ const LiveMap = () => {
 
       {/* Main Map Area */}
       <div className="flex-1 relative h-full md:h-full z-0">
-        {/* Top-right layer controls */}
-        <div className="absolute top-4 right-4 z-[400] flex flex-wrap justify-end gap-2">
-          <button
-            onClick={() => setShowShelters((v) => !v)}
-            className={`px-3.5 py-2 rounded-lg shadow-md font-bold text-sm transition-colors ${showShelters ? 'bg-emerald-600 text-white' : 'bg-white text-navy hover:bg-gray-100'} h-11`}
-          >
-            Shelters &amp; services
-          </button>
+        <div className="absolute top-4 right-4 z-[400] flex gap-2">
           {isAdmin && (
             <button
               onClick={() => setShowVolunteers((v) => !v)}
-              className={`px-3.5 py-2 rounded-lg shadow-md font-bold text-sm transition-colors ${showVolunteers ? 'bg-blue-600 text-white' : 'bg-white text-navy hover:bg-gray-100'} h-11`}
+              className={`px-4 py-2 rounded-lg shadow-md font-bold transition-colors ${showVolunteers ? 'bg-blue-600 text-white' : 'bg-white text-navy hover:bg-gray-100'} h-11`}
             >
               Volunteers on mission
             </button>
           )}
           <button 
             onClick={() => setShowHeatmap(!showHeatmap)}
-            className={`px-3.5 py-2 rounded-lg shadow-md font-bold text-sm transition-colors ${showHeatmap ? 'bg-primary text-white' : 'bg-white text-navy hover:bg-gray-100'} h-11`}
+            className={`px-4 py-2 rounded-lg shadow-md font-bold transition-colors ${showHeatmap ? 'bg-primary text-white' : 'bg-white text-navy hover:bg-gray-100'} h-11`}
           >
             Heatmap View
           </button>
         </div>
-
-        {/* Shelter type filter chips */}
-        {showShelters && (
-          <div className="absolute top-16 right-4 z-[400] flex flex-wrap justify-end gap-1.5 max-w-md">
-            <button
-              type="button"
-              onClick={() => setShelterTypeFilter('')}
-              className={`px-2.5 py-1 rounded-full text-xs font-semibold shadow-sm transition-colors ${
-                shelterTypeFilter === ''
-                  ? 'bg-navy text-white'
-                  : 'bg-white/95 text-gray-700 hover:bg-gray-100'
-              }`}
-            >
-              All
-            </button>
-            {[SHELTER_TYPE.HOSPITAL, SHELTER_TYPE.POLICE, SHELTER_TYPE.FIRE_STATION, SHELTER_TYPE.RELIEF_CAMP, SHELTER_TYPE.SHELTER].map((t) => {
-              const meta = SHELTER_TYPE_META[t];
-              return (
-                <button
-                  key={t}
-                  type="button"
-                  onClick={() => setShelterTypeFilter(t === shelterTypeFilter ? '' : t)}
-                  className={`px-2.5 py-1 rounded-full text-xs font-semibold shadow-sm transition-colors ${
-                    shelterTypeFilter === t
-                      ? 'bg-navy text-white'
-                      : 'bg-white/95 text-gray-700 hover:bg-gray-100'
-                  }`}
-                >
-                  {meta.emoji} {meta.label}
-                </button>
-              );
-            })}
-          </div>
-        )}
-
-        {/* Active shelter route chip */}
-        {activeShelterRoute && (
-          <div className="absolute top-4 left-4 z-[400] px-3.5 py-2 rounded-xl bg-white/95 dark:bg-navy/95 backdrop-blur border border-emerald-500/40 shadow-lg flex items-center gap-3 text-xs">
-            <div>
-              <div className="font-bold text-navy dark:text-white">{activeShelterRoute.shelter.name}</div>
-              <div className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                {formatShelterDistance(activeShelterRoute.distanceMeters)} · ~{formatShelterEta(activeShelterRoute.durationSeconds)} ({activeShelterRoute.mode})
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveShelterRoute(null)}
-              className="text-gray-400 hover:text-gray-600 font-bold text-sm px-1"
-            >
-              ×
-            </button>
-          </div>
-        )}
-
-        {/* Prominent Find nearest safe place button */}
-        <button
-          type="button"
-          onClick={handleFindNearest}
-          className="fixed bottom-6 left-4 md:left-auto md:right-6 z-[500] bg-emerald-600 hover:bg-emerald-700 text-white font-bold px-4 py-3 rounded-full shadow-2xl flex items-center gap-2 text-sm"
-        >
-          <span>🏥</span>
-          <span>Find nearest safe place</span>
-        </button>
-
         <MapView
           incidents={incidents}
           showHeatmap={showHeatmap}
           userLocation={userLocation}
           missionVolunteers={isAdmin && showVolunteers ? missionVolunteers : []}
-          shelters={showShelters ? (nearestShelters.length > 0 && nearestOpen ? nearestShelters : shelters) : []}
-          activeShelterRoute={activeShelterRoute}
-          onShowShelterRoute={handleShowShelterRoute}
-          routeMode={routeMode}
-        />
-
-        <NearestSheltersSheet
-          open={nearestOpen}
-          onClose={() => setNearestOpen(false)}
-          shelters={nearestShelters}
-          loading={nearestLoading}
-          error={nearestError}
-          userLocation={userLocation}
-          mode={routeMode}
-          onModeChange={handleRouteModeChange}
-          onShowRoute={handleShowShelterRoute}
-          activeRouteShelterId={activeShelterRoute?.shelter?._id}
         />
       </div>
 

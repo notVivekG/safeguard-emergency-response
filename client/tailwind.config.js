@@ -28,6 +28,19 @@ export default {
         background: {
           DEFAULT: '#F5F7FA',
           dark: '#010409'
+        },
+        status: {
+          active: '#EF4444',
+          progress: '#3B82F6',
+          safe: '#22C55E',
+          away: '#F59E0B',
+          offline: '#6B7280',
+        },
+        severity: {
+          critical: '#DC2626',
+          high: '#EF4444',
+          medium: '#F59E0B',
+          low: '#3B82F6',
         }
       },
       fontFamily: {
