@@ -7,6 +7,10 @@ import {
   VOLUNTEER_STATE,
   SOCKET_EVENTS,
 } from '../constants/statuses.js';
+import {
+  handleVolunteerOfflineMidMission,
+  handleVolunteerOnlineMidMission,
+} from './missionTracking.js';
 
 const GRACE_MS = 20_000; // 20s grace period before flipping to offline
 const DB_PERSIST_INTERVAL_MS = 60_000; // persist lastSeenAt at most once per minute
@@ -197,6 +201,9 @@ export async function registerSocketConnection(io, userId, socketId, role) {
   if (wasDisconnected || prev?.presence !== nextPresence) {
     await persistPresence(uid, nextPresence, now, true);
     await emitPresenceToAdmins(io, uid);
+    if (wasDisconnected) {
+      handleVolunteerOnlineMidMission(io, uid).catch(() => {});
+    }
   }
 }
 
@@ -229,6 +236,7 @@ export async function unregisterSocketConnection(io, userId, socketId, role, { i
       });
       await persistPresence(uid, PRESENCE_STATUS.OFFLINE, now, true);
       await emitPresenceToAdmins(io, uid);
+      handleVolunteerOfflineMidMission(io, uid, now).catch(() => {});
     }
     return;
   }
@@ -258,6 +266,7 @@ export async function unregisterSocketConnection(io, userId, socketId, role, { i
     });
     await persistPresence(uid, PRESENCE_STATUS.OFFLINE, now, true);
     await emitPresenceToAdmins(io, uid);
+    handleVolunteerOfflineMidMission(io, uid, now).catch(() => {});
   }, GRACE_MS);
 
   offlineTimers.set(uid, timer);

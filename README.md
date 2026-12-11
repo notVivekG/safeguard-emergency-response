@@ -78,3 +78,11 @@ node scripts/makeAdmin.js your@email.com
 - Delete propagates to all connected clients
 - Bell notifications update in real time
 - Admin broadcasts reach all users immediately
+
+## Live Volunteer Tracking & Environment Variables
+
+- `OSRM_BASE_URL` (optional, defaults to `https://router.project-osrm.org`): Routing/ETA provider base URL. Falls back to straight-line distance ÷ 25 km/h if unreachable.
+- `ENABLE_BREADCRUMBS` (optional, set `true` to store 24h TTL `LocationPing` breadcrumbs in MongoDB).
+
+> **Note on background geolocation:** Web browsers throttle `navigator.geolocation.watchPosition` when a tab is in the background or the device screen is locked. SafeGuard uses the Screen Wake Lock API while a volunteer is actively tracking, and advises volunteers to keep the mission screen open for best-effort live updates.
+

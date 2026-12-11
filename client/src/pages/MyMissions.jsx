@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { AuthContext } from '../context/AuthContext';
 import { useSocket } from '../hooks/useSocket';
+import { useMissionTracking } from '../hooks/useMissionTracking';
 import api from '../services/api';
 import PageWrapper from '../components/PageWrapper';
 import MissionTimeline from '../components/mission/MissionTimeline';
@@ -72,6 +73,18 @@ export default function MyMissions() {
   const { user } = useContext(AuthContext);
   const { socket, onReconnect } = useSocket();
   const { toast, showToast, hideToast } = useToast();
+  const {
+    activeTrackingMissions,
+    isTracking,
+    isPaused,
+    pauseTracking,
+    resumeTracking,
+    consentNeeded,
+    grantConsent,
+    declineConsent,
+    error: trackingError,
+    wakeLockActive,
+  } = useMissionTracking(missions);
 
   const fetchMissions = useCallback(async () => {
     try {
@@ -243,6 +256,63 @@ export default function MyMissions() {
               <span className="hidden sm:inline">Refresh</span>
             </button>
           </div>
+
+          {/* Persistent Live Location Sharing Indicator */}
+          {activeTrackingMissions.length > 0 && (
+            <div
+              className={`rounded-2xl p-4 border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                isTracking
+                  ? 'bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-800/60'
+                  : 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60'
+              }`}
+            >
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-2">
+                  {isTracking && (
+                    <span className="relative flex h-2.5 w-2.5">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-500 opacity-75" />
+                      <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-blue-600" />
+                    </span>
+                  )}
+                  <span className="text-sm font-bold text-navy dark:text-white">
+                    {isTracking
+                      ? 'Sharing live location'
+                      : isPaused
+                        ? 'Location sharing paused'
+                        : 'Location sharing inactive'}
+                  </span>
+                  {wakeLockActive && isTracking && (
+                    <span className="text-[11px] px-2 py-0.5 rounded-full bg-blue-600/15 text-blue-700 dark:text-blue-300 font-semibold">
+                      Screen awake
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-gray-600 dark:text-gray-300">
+                  {trackingError || 'Keep this screen open for live tracking while travelling or on site.'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {isPaused ? (
+                  <button
+                    type="button"
+                    onClick={resumeTracking}
+                    className="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                  >
+                    Resume Sharing
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={pauseTracking}
+                    className="px-3.5 py-2 rounded-xl bg-white dark:bg-navy border border-gray-300 dark:border-white/15 text-navy dark:text-white text-xs font-semibold hover:bg-gray-100 dark:hover:bg-white/5"
+                  >
+                    Pause Sharing
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
 
           {loading ? (
             <div className="space-y-4">
@@ -438,6 +508,38 @@ export default function MyMissions() {
               className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold"
             >
               Confirm Decline
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* First-time Live Location Consent Modal */}
+      <Modal
+        open={consentNeeded}
+        onClose={declineConsent}
+        title="Share Live Location?"
+      >
+        <div className="space-y-4">
+          <p className="text-sm text-gray-600 dark:text-gray-300">
+            Your live location will be shared with the admin team and the person you are helping until this mission ends.
+          </p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Keep this screen open while travelling so your route and ETA stay accurate.
+          </p>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={declineConsent}
+              className="px-4 py-2 rounded-xl text-sm font-semibold text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-white/5"
+            >
+              Not Now
+            </button>
+            <button
+              type="button"
+              onClick={grantConsent}
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold"
+            >
+              Allow &amp; Start Sharing
             </button>
           </div>
         </div>

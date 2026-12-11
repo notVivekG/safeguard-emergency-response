@@ -9,6 +9,7 @@ import {
   handlePresencePing,
   handlePresenceVisibility,
 } from '../services/presence.js';
+import { handleVolunteerLocation } from '../services/missionTracking.js';
 
 export function emitToUser(io, userId, event, data) {
   if (!io || !userId) return;
@@ -141,6 +142,11 @@ export default function setupSocketHandlers(io) {
     socket.on(SOCKET_EVENTS.PRESENCE_PING, () => {
       if (!socket.user) return;
       handlePresencePing(io, socket.user._id, socket.user.role);
+    });
+
+    // Phase 3: Live volunteer location update
+    socket.on(SOCKET_EVENTS.VOLUNTEER_LOCATION, (data) => {
+      handleVolunteerLocation(io, socket, data);
     });
 
     socket.on(SOCKET_EVENTS.PRESENCE_VISIBILITY, (data) => {

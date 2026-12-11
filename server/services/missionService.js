@@ -5,6 +5,7 @@ import Notification from '../models/Notification.js';
 import User from '../models/User.js';
 import { sendNotification } from './firebase.js';
 import { emitToUser, emitToAdmins, emitToRoom } from '../socket/socketHandlers.js';
+import { clearTrackingStateForMission } from './missionTracking.js';
 import {
   MISSION_STATUS,
   OPEN_MISSION_STATUSES,
@@ -433,6 +434,11 @@ export async function transitionMissionStatus({ io, missionId, nextStatus, actor
     if ([MISSION_STATUS.COMPLETED, MISSION_STATUS.DECLINED, MISSION_STATUS.CANCELLED, MISSION_STATUS.STOOD_DOWN].includes(nextStatus)) {
       mission.resolvedAt = now;
       mission.resolvedBy = actor._id;
+      mission.volunteerLocation = undefined;
+      mission.etaSeconds = undefined;
+      mission.distanceMeters = undefined;
+      mission.etaUpdatedAt = undefined;
+      clearTrackingStateForMission(mission._id);
     }
   } else if (legacyVolEntry) {
     legacyVolEntry.status = nextStatus;

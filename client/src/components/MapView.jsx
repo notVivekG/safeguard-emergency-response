@@ -95,7 +95,24 @@ const LocationPicker = ({ onLocationSelect }) => {
   return null;
 };
 
-const MapView = ({ incidents = [], showHeatmap = false, userLocation, onLocationSelect, pickedLocation }) => {
+const createVolunteerMarkerIcon = (name, isOffline) => {
+  const initials = (name || 'V')
+    .trim()
+    .split(/\s+/)
+    .map((p) => p[0])
+    .join('')
+    .slice(0, 2)
+    .toUpperCase();
+  const bg = isOffline ? '#6B7280' : '#2563EB';
+  return L.divIcon({
+    className: '',
+    html: `<div style="width:28px;height:28px;border-radius:9999px;background:${bg};color:#fff;font-size:11px;font-weight:700;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);">${initials}</div>`,
+    iconSize: [28, 28],
+    iconAnchor: [14, 14],
+  });
+};
+
+const MapView = ({ incidents = [], showHeatmap = false, userLocation, onLocationSelect, pickedLocation, missionVolunteers = [] }) => {
   const defaultCenter = [20.5937, 78.9629]; // India center
   const mapRef = useRef(null);
 
@@ -149,6 +166,32 @@ const MapView = ({ incidents = [], showHeatmap = false, userLocation, onLocation
         {pickedLocation && (
            <Marker position={[pickedLocation.lat, pickedLocation.lng]} icon={createCustomIcon('other')} />
         )}
+
+        {(missionVolunteers || []).map((v) => {
+          if (v.lat == null || v.lng == null) return null;
+          const isOffline = Boolean(v.offline || v.presence === 'offline');
+          const etaMin = v.etaSeconds ? `~${Math.max(1, Math.round(v.etaSeconds / 60))} min` : null;
+          const distKm = v.distanceMeters != null ? `${(v.distanceMeters / 1000).toFixed(1)} km` : null;
+          return (
+            <Marker
+              key={v.missionId || v.id}
+              position={[v.lat, v.lng]}
+              icon={createVolunteerMarkerIcon(v.name, isOffline)}
+            >
+              <Popup>
+                <div className="p-1 text-xs space-y-1">
+                  <div className="font-bold">{v.name || 'Volunteer'}</div>
+                  <div className={isOffline ? 'text-gray-500' : 'text-blue-600 font-semibold'}>
+                    {isOffline ? 'Offline' : 'On Mission'}
+                  </div>
+                  {(distKm || etaMin) && (
+                    <div className="text-gray-600">{[distKm, etaMin].filter(Boolean).join(' · ')}</div>
+                  )}
+                </div>
+              </Popup>
+            </Marker>
+          );
+        })}
       </MapContainer>
     </div>
   );

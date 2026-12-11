@@ -51,36 +51,81 @@ async function authorizeSOSTracker(sosId, req, tokenInput) {
 }
 
 async function buildSenderSafeView(alert) {
-  const populated = await SOSAlert.findById(alert._id)
-    .populate('acceptedBy.volunteer', 'name phone')
-    .populate('assignedVolunteers', 'name phone')
-    .lean();
+  const [populated, activeMissions] = await Promise.all([
+    SOSAlert.findById(alert._id)
+      .populate('acceptedBy.volunteer', 'name phone presence lastSeenAt')
+      .populate('assignedVolunteers', 'name phone presence lastSeenAt')
+      .lean(),
+    Mission.find({
+      sourceType: 'sos',
+      sourceId: alert._id,
+      volunteer: { $exists: true, $ne: null },
+    })
+      .populate('volunteer', 'name phone presence lastSeenAt')
+      .lean(),
+  ]);
 
-  const volIds = (populated.acceptedBy || [])
-    .map((v) => v.volunteer?._id)
-    .filter(Boolean);
+  const missionByVolId = new Map(
+    activeMissions.map((m) => [String(m.volunteer?._id || m.volunteer), m])
+  );
+
+  const volIds = [
+    ...new Set([
+      ...(populated.acceptedBy || []).map((v) => v.volunteer?._id).filter(Boolean).map(String),
+      ...activeMissions.map((m) => m.volunteer?._id).filter(Boolean).map(String),
+    ]),
+  ];
 
   const volProfiles = volIds.length
     ? await Volunteer.find({ user: { $in: volIds } }).select('user skills').lean()
     : [];
   const skillsByUserId = new Map(volProfiles.map((p) => [String(p.user), p.skills || []]));
 
-  const volunteers = (populated.acceptedBy || [])
-    .filter((v) => v.volunteer)
-    .map((v) => {
-      const fullName = v.volunteer.name || 'Responder';
-      const firstName = fullName.split(/\s+/)[0];
-      const allowLocation = ['travelling', 'en_route', 'reached', 'helping', 'on_site'].includes(v.status);
-      return {
-        id: String(v.volunteer._id),
-        firstName,
-        skills: skillsByUserId.get(String(v.volunteer._id)) || [],
-        status: v.status,
-        eta: v.eta || null,
-        phone: populated.shareVolunteerContact ? v.volunteer.phone || null : null,
-        location: allowLocation && v.currentLocation?.lat != null ? v.currentLocation : null,
-      };
+  const seenVolIds = new Set();
+  const volunteers = [];
+
+  for (const m of activeMissions) {
+    if (!m.volunteer) continue;
+    const vid = String(m.volunteer._id);
+    seenVolIds.add(vid);
+    const fullName = m.volunteer.name || 'Responder';
+    const firstName = fullName.split(/\s+/)[0];
+    const allowLocation = ['en_route', 'on_site'].includes(m.status);
+    volunteers.push({
+      id: vid,
+      missionId: String(m._id),
+      firstName,
+      skills: skillsByUserId.get(vid) || [],
+      status: m.status,
+      presence: m.volunteer.presence || 'offline',
+      lastSeenAt: m.volunteer.lastSeenAt || null,
+      etaSeconds: allowLocation ? m.etaSeconds ?? null : null,
+      distanceMeters: allowLocation ? m.distanceMeters ?? null : null,
+      eta: allowLocation && m.etaSeconds ? `~${Math.max(1, Math.round(m.etaSeconds / 60))} min` : null,
+      phone: populated.shareVolunteerContact ? m.volunteer.phone || null : null,
+      location: allowLocation && m.volunteerLocation?.lat != null ? m.volunteerLocation : null,
     });
+  }
+
+  for (const v of populated.acceptedBy || []) {
+    if (!v.volunteer) continue;
+    const vid = String(v.volunteer._id);
+    if (seenVolIds.has(vid)) continue;
+    const fullName = v.volunteer.name || 'Responder';
+    const firstName = fullName.split(/\s+/)[0];
+    const allowLocation = ['travelling', 'en_route', 'reached', 'helping', 'on_site'].includes(v.status);
+    volunteers.push({
+      id: vid,
+      firstName,
+      skills: skillsByUserId.get(vid) || [],
+      status: v.status,
+      presence: v.volunteer.presence || 'offline',
+      lastSeenAt: v.volunteer.lastSeenAt || null,
+      eta: v.eta || null,
+      phone: populated.shareVolunteerContact ? v.volunteer.phone || null : null,
+      location: allowLocation && v.currentLocation?.lat != null ? v.currentLocation : null,
+    });
+  }
 
   return {
     _id: populated._id,

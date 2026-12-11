@@ -4,6 +4,9 @@ import useIncidents from '../hooks/useIncidents';
 import IncidentCard from '../components/IncidentCard';
 import Toast from '../components/Toast';
 import { SocketContext } from '../context/SocketContext';
+import { AuthContext } from '../context/AuthContext';
+import api from '../services/api';
+import { SOCKET_EVENTS } from '../constants/statuses';
 import useGeolocation from '../hooks/useGeolocation';
 import PageWrapper from '../components/PageWrapper';
 
@@ -12,10 +15,14 @@ const LiveMap = () => {
   const { incidents: fetchedIncidents, loading } = useIncidents(filters);
   const [incidents, setIncidents] = useState([]);
   const [showHeatmap, setShowHeatmap] = useState(false);
+  const [showVolunteers, setShowVolunteers] = useState(false);
+  const [missionVolunteers, setMissionVolunteers] = useState([]);
   const [showSidebar, setShowSidebar] = useState(false);
   const { socket } = useContext(SocketContext);
+  const { user } = useContext(AuthContext);
   const [toastMsg, setToastMsg] = useState(null);
   const { location: userLocation } = useGeolocation();
+  const isAdmin = user?.role === 'admin';
 
   useEffect(() => { document.title = 'Live Map — SafeGuard'; }, []);
 
@@ -39,12 +46,77 @@ const LiveMap = () => {
     socket.on('incident:deleted', ({ _id }) => {
       setIncidents(prev => prev.filter(i => i._id !== _id));
     });
+
+    const handleMissionLocation = (data) => {
+      if (!isAdmin) return;
+      setMissionVolunteers((prev) => {
+        const idx = prev.findIndex((v) => String(v.missionId) === String(data.missionId));
+        const nextItem = {
+          missionId: data.missionId,
+          id: data.volunteerId,
+          name: data.volunteerName || 'Volunteer',
+          lat: data.lat,
+          lng: data.lng,
+          etaSeconds: data.etaSeconds,
+          distanceMeters: data.distanceMeters,
+          offline: false,
+        };
+        if (idx === -1) return [...prev, nextItem];
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], ...nextItem };
+        return copy;
+      });
+    };
+
+    const handleVolOffline = (data) => {
+      if (!isAdmin) return;
+      setMissionVolunteers((prev) =>
+        prev.map((v) => (String(v.id) === String(data.userId) ? { ...v, offline: true } : v))
+      );
+    };
+
+    const handleVolOnline = (data) => {
+      if (!isAdmin) return;
+      setMissionVolunteers((prev) =>
+        prev.map((v) => (String(v.id) === String(data.userId) ? { ...v, offline: false } : v))
+      );
+    };
+
+    socket.on(SOCKET_EVENTS.MISSION_LOCATION, handleMissionLocation);
+    socket.on(SOCKET_EVENTS.MISSION_VOLUNTEER_OFFLINE, handleVolOffline);
+    socket.on(SOCKET_EVENTS.MISSION_VOLUNTEER_ONLINE, handleVolOnline);
+
     return () => {
       socket.off('incident:new');
       socket.off('incident:updated');
       socket.off('incident:deleted');
+      socket.off(SOCKET_EVENTS.MISSION_LOCATION, handleMissionLocation);
+      socket.off(SOCKET_EVENTS.MISSION_VOLUNTEER_OFFLINE, handleVolOffline);
+      socket.off(SOCKET_EVENTS.MISSION_VOLUNTEER_ONLINE, handleVolOnline);
     };
-  }, [socket]);
+  }, [socket, isAdmin]);
+
+  useEffect(() => {
+    if (!isAdmin || !showVolunteers) return;
+    api.get('/missions/active-locations')
+      .then((res) => {
+        const list = (res.data || [])
+          .filter((m) => m.volunteerLocation?.lat != null && m.volunteerLocation?.lng != null)
+          .map((m) => ({
+            missionId: m._id,
+            id: m.volunteer?._id || m.volunteer,
+            name: m.volunteer?.name || 'Volunteer',
+            presence: m.volunteer?.presence,
+            offline: m.volunteer?.presence === 'offline',
+            lat: m.volunteerLocation.lat,
+            lng: m.volunteerLocation.lng,
+            etaSeconds: m.etaSeconds,
+            distanceMeters: m.distanceMeters,
+          }));
+        setMissionVolunteers(list);
+      })
+      .catch(() => {});
+  }, [isAdmin, showVolunteers]);
 
   return (
     <PageWrapper className="relative flex h-[calc(100vh-64px)] flex-col overflow-hidden md:flex-row">
@@ -112,6 +184,14 @@ const LiveMap = () => {
       {/* Main Map Area */}
       <div className="flex-1 relative h-full md:h-full z-0">
         <div className="absolute top-4 right-4 z-[400] flex gap-2">
+          {isAdmin && (
+            <button
+              onClick={() => setShowVolunteers((v) => !v)}
+              className={`px-4 py-2 rounded-lg shadow-md font-bold transition-colors ${showVolunteers ? 'bg-blue-600 text-white' : 'bg-white text-navy hover:bg-gray-100'} h-11`}
+            >
+              Volunteers on mission
+            </button>
+          )}
           <button 
             onClick={() => setShowHeatmap(!showHeatmap)}
             className={`px-4 py-2 rounded-lg shadow-md font-bold transition-colors ${showHeatmap ? 'bg-primary text-white' : 'bg-white text-navy hover:bg-gray-100'} h-11`}
@@ -119,7 +199,12 @@ const LiveMap = () => {
             Heatmap View
           </button>
         </div>
-        <MapView incidents={incidents} showHeatmap={showHeatmap} userLocation={userLocation} />
+        <MapView
+          incidents={incidents}
+          showHeatmap={showHeatmap}
+          userLocation={userLocation}
+          missionVolunteers={isAdmin && showVolunteers ? missionVolunteers : []}
+        />
       </div>
 
       {/* Floating Toggle Sidebar Button on Mobile */}

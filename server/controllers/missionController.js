@@ -2,11 +2,42 @@ import { z } from 'zod';
 import Mission from '../models/Mission.js';
 import SOSAlert from '../models/SOSAlert.js';
 import Incident from '../models/Incident.js';
-import { MISSION_STATUS_VALUES } from '../constants/statuses.js';
+import { MISSION_STATUS, MISSION_STATUS_VALUES, OPEN_MISSION_STATUSES } from '../constants/statuses.js';
 import {
   createMissionsForSource,
   transitionMissionStatus,
 } from '../services/missionService.js';
+
+const TERMINAL_STATUSES = [
+  MISSION_STATUS.COMPLETED,
+  MISSION_STATUS.DECLINED,
+  MISSION_STATUS.CANCELLED,
+  MISSION_STATUS.STOOD_DOWN,
+];
+
+function sanitizeMissionLocationForViewer(mission, viewer) {
+  if (!mission) return mission;
+  const status = mission.status;
+  if (TERMINAL_STATUSES.includes(status)) {
+    const { volunteerLocation, etaSeconds, distanceMeters, etaUpdatedAt, ...rest } = mission;
+    return rest;
+  }
+  const uid = viewer?._id ? String(viewer._id) : null;
+  const isAdmin = viewer?.role === 'admin';
+  const isAssignedVol = uid && mission.volunteer && String(mission.volunteer._id || mission.volunteer) === uid;
+
+  if (isAdmin || isAssignedVol) {
+    return mission;
+  }
+
+  // Sender / reporter: only sees volunteer location when status is en_route or on_site
+  if ([MISSION_STATUS.EN_ROUTE, MISSION_STATUS.ON_SITE].includes(status)) {
+    return mission;
+  }
+
+  const { volunteerLocation, etaSeconds, distanceMeters, etaUpdatedAt, ...rest } = mission;
+  return rest;
+}
 
 const createMissionsSchema = z.object({
   sourceType: z.enum(['incident', 'sos']),
@@ -125,6 +156,22 @@ export const getMissionsBySource = async (req, res) => {
       .populate('statusHistory.by', 'name role')
       .lean();
 
+    res.json(missions.map((m) => sanitizeMissionLocationForViewer(m, req.user)));
+  } catch (error) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+export const getActiveMissionLocations = async (req, res) => {
+  try {
+    const missions = await Mission.find({
+      volunteer: { $exists: true, $ne: null },
+      status: { $in: [MISSION_STATUS.ACCEPTED, MISSION_STATUS.EN_ROUTE, MISSION_STATUS.ON_SITE] },
+    })
+      .populate('volunteer', 'name email phone profilePhoto presence lastSeenAt')
+      .select('missionId sourceType sourceId title priority status location address volunteer volunteerLocation etaSeconds distanceMeters etaUpdatedAt updatedAt')
+      .lean();
+
     res.json(missions);
   } catch (error) {
     res.status(500).json({ message: error.message });
@@ -157,7 +204,7 @@ export const getMissionById = async (req, res) => {
       return res.status(403).json({ message: 'Not authorized to view this mission' });
     }
 
-    res.json(mission);
+    res.json(sanitizeMissionLocationForViewer(mission, req.user));
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

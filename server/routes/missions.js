@@ -5,6 +5,7 @@ import {
   createMissions,
   getMyMissions,
   getMissionsBySource,
+  getActiveMissionLocations,
   getMissionById,
   updateMissionStatus,
 } from '../controllers/missionController.js';
@@ -12,6 +13,7 @@ import {
 const router = express.Router();
 
 router.post('/', protect, adminMiddleware, createMissions);
+router.get('/active-locations', protect, adminMiddleware, getActiveMissionLocations);
 router.get('/mine', protect, getMyMissions);
 router.get('/my-missions', protect, getMyMissions);
 router.get('/by-source/:sourceType/:sourceId', protect, getMissionsBySource);

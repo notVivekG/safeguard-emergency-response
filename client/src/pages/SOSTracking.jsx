@@ -16,6 +16,7 @@ import api from '../services/api';
 import { useSocket } from '../hooks/useSocket';
 import { SOCKET_EVENTS, SAFETY_STATUS, SOS_STATUS } from '../constants/statuses';
 import MissionTimeline from '../components/mission/MissionTimeline';
+import LiveMissionMap from '../components/map/LiveMissionMap';
 import {
   StatusPill,
   Modal,
@@ -103,6 +104,10 @@ export default function SOSTracking() {
 
   // 10-minute check-in prompt
   const [showCheckIn, setShowCheckIn] = useState(false);
+
+  // Phase 3: Live route geometry & offline notice
+  const [routeGeometry, setRouteGeometry] = useState(null);
+  const [volunteerOfflineNotice, setVolunteerOfflineNotice] = useState(false);
 
   const fetchSOS = useCallback(async () => {
     try {
@@ -200,11 +205,86 @@ export default function SOSTracking() {
       );
     };
 
+    const handleMissionLocation = (data) => {
+      if (String(data.sourceId) !== String(sos._id) && !sos.volunteers?.some((v) => String(v.missionId) === String(data.missionId))) {
+        return;
+      }
+      if (data.routeGeometry) {
+        setRouteGeometry(data.routeGeometry);
+      }
+      setVolunteerOfflineNotice(false);
+      setSos((prev) => {
+        if (!prev) return prev;
+        const etaStr = data.etaSeconds ? `~${Math.max(1, Math.round(data.etaSeconds / 60))} min` : null;
+        return {
+          ...prev,
+          volunteers: (prev.volunteers || []).map((v) =>
+            String(v.id) === String(data.volunteerId)
+              ? {
+                  ...v,
+                  offline: false,
+                  eta: etaStr || v.eta,
+                  etaSeconds: data.etaSeconds ?? v.etaSeconds,
+                  distanceMeters: data.distanceMeters ?? v.distanceMeters,
+                  location: {
+                    lat: data.lat,
+                    lng: data.lng,
+                    heading: data.heading,
+                    updatedAt: data.updatedAt,
+                  },
+                }
+              : v
+          ),
+        };
+      });
+    };
+
+    const handleVolunteerOffline = (data) => {
+      if (String(data.sourceId) !== String(sos._id)) return;
+      setVolunteerOfflineNotice(true);
+      setSos((prev) =>
+        prev
+          ? {
+              ...prev,
+              volunteers: (prev.volunteers || []).map((v) =>
+                String(v.id) === String(data.userId)
+                  ? { ...v, offline: true, lastSeenAt: data.lastSeenAt }
+                  : v
+              ),
+            }
+          : prev
+      );
+    };
+
+    const handleVolunteerOnline = (data) => {
+      if (String(data.sourceId) !== String(sos._id)) return;
+      setVolunteerOfflineNotice(false);
+      setSos((prev) =>
+        prev
+          ? {
+              ...prev,
+              volunteers: (prev.volunteers || []).map((v) =>
+                String(v.id) === String(data.userId) ? { ...v, offline: false } : v
+              ),
+            }
+          : prev
+      );
+    };
+
+    const handleMissionStatus = (data) => {
+      if (String(data.sourceId) !== String(sos._id)) return;
+      fetchSOS();
+    };
+
     socket.on(SOCKET_EVENTS.SOS_STATUS, handleStatus);
     socket.on(SOCKET_EVENTS.SOS_MESSAGE, handleMessage);
     socket.on(SOCKET_EVENTS.SOS_SAFETY, handleSafety);
     socket.on(SOCKET_EVENTS.SOS_RESOLVED, handleResolved);
     socket.on(SOCKET_EVENTS.SOS_VOLUNTEER_UPDATE, handleVolunteerUpdate);
+    socket.on(SOCKET_EVENTS.MISSION_LOCATION, handleMissionLocation);
+    socket.on(SOCKET_EVENTS.MISSION_VOLUNTEER_OFFLINE, handleVolunteerOffline);
+    socket.on(SOCKET_EVENTS.MISSION_VOLUNTEER_ONLINE, handleVolunteerOnline);
+    socket.on(SOCKET_EVENTS.MISSION_STATUS, handleMissionStatus);
 
     return () => {
       socket.off(SOCKET_EVENTS.SOS_STATUS, handleStatus);
@@ -212,6 +292,10 @@ export default function SOSTracking() {
       socket.off(SOCKET_EVENTS.SOS_SAFETY, handleSafety);
       socket.off(SOCKET_EVENTS.SOS_RESOLVED, handleResolved);
       socket.off(SOCKET_EVENTS.SOS_VOLUNTEER_UPDATE, handleVolunteerUpdate);
+      socket.off(SOCKET_EVENTS.MISSION_LOCATION, handleMissionLocation);
+      socket.off(SOCKET_EVENTS.MISSION_VOLUNTEER_OFFLINE, handleVolunteerOffline);
+      socket.off(SOCKET_EVENTS.MISSION_VOLUNTEER_ONLINE, handleVolunteerOnline);
+      socket.off(SOCKET_EVENTS.MISSION_STATUS, handleMissionStatus);
     };
   }, [socket, connected, sos?._id, queryToken, fetchSOS, showToast]);
 
@@ -444,6 +528,51 @@ export default function SOSTracking() {
           statusHistory={sos.statusHistory || []}
         />
       </section>
+
+      {/* 2b. Live Responder Map */}
+      {!isClosed && (sos.lastKnownLocation?.lat != null || sos.location?.coordinates?.length === 2) && (
+        <section className="rounded-2xl p-4 bg-white dark:bg-navy-light border border-gray-200 dark:border-white/10 space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-bold text-navy dark:text-white">Live Responder Map</h2>
+            <span className="text-xs text-gray-500 dark:text-gray-400">
+              {(sos.volunteers || []).some((v) => v.location?.lat != null)
+                ? 'Live tracking active'
+                : 'Map updates when responder is en route'}
+            </span>
+          </div>
+
+          {volunteerOfflineNotice && (
+            <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-300 font-medium">
+              Your volunteer&apos;s location is temporarily unavailable. Help has not been cancelled.
+            </div>
+          )}
+
+          <LiveMissionMap
+            height="280px"
+            target={{
+              lat: sos.lastKnownLocation?.lat ?? sos.location?.coordinates?.[1],
+              lng: sos.lastKnownLocation?.lng ?? sos.location?.coordinates?.[0],
+              label: 'Your SOS Location',
+              address: sos.address,
+            }}
+            volunteers={(sos.volunteers || [])
+              .filter((v) => v.location?.lat != null && v.location?.lng != null)
+              .map((v) => ({
+                id: v.id,
+                name: v.firstName,
+                lat: v.location.lat,
+                lng: v.location.lng,
+                heading: v.location.heading,
+                updatedAt: v.location.updatedAt,
+                etaSeconds: v.etaSeconds,
+                distanceMeters: v.distanceMeters,
+                offline: v.offline || v.presence === 'offline',
+                lastSeenAt: v.lastSeenAt,
+              }))}
+            routeGeometry={routeGeometry}
+          />
+        </section>
+      )}
 
       {/* 3. Assigned Volunteers */}
       <section className="rounded-2xl p-5 bg-white dark:bg-navy-light border border-gray-200 dark:border-white/10 space-y-3">
