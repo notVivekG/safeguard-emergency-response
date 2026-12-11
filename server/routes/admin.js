@@ -10,6 +10,7 @@ import {
   rejectVolunteer
 } from '../controllers/adminController.js';
 import { createTask } from '../controllers/taskController.js';
+import { getAuditLogs, restoreSoftDeleted } from '../controllers/adminAuditController.js';
 import { protect } from '../middleware/auth.js';
 import { admin as adminMiddleware } from '../middleware/admin.js';
 
@@ -28,5 +29,7 @@ router.patch('/volunteers/:id/reject', rejectVolunteer);
 router.post('/broadcast', broadcastNotification);
 router.get('/export/incidents', exportIncidentsCSV);
 router.post('/tasks', createTask);
+router.get('/audit', getAuditLogs);
+router.post('/:resource/restore', restoreSoftDeleted);
 
 export default router;

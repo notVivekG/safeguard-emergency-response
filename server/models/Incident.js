@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import softDeletePlugin from './plugins/softDelete.js';
 
 const incidentSchema = new mongoose.Schema({
   title: { type: String, required: true },
@@ -57,5 +58,6 @@ const incidentSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 incidentSchema.index({ location: '2dsphere' });
+incidentSchema.plugin(softDeletePlugin);
 
 export default mongoose.model('Incident', incidentSchema);

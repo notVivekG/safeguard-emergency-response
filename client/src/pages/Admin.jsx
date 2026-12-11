@@ -8,58 +8,10 @@ import IncidentsTab from '../components/admin/IncidentsTab';
 import SOSAlertsTab from '../components/admin/SOSAlertsTab';
 import { usePresence } from '../hooks/usePresence';
 import { PresenceDot, FilterChip } from '../components/ui';
-import { SOCKET_EVENTS } from '../constants/statuses';
 
 // ── Shared table styles ────────────────────────────────────────────
 const thCls = 'px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider';
 const tdCls = 'px-4 py-3 text-sm text-gray-700 dark:text-gray-300 whitespace-nowrap';
-
-const severityColor = { high: 'bg-red-100 text-red-700', medium: 'bg-yellow-100 text-yellow-700', low: 'bg-green-100 text-green-700' };
-const statusColor   = { active: 'bg-red-100 text-red-700', investigating: 'bg-blue-100 text-blue-700', resolved: 'bg-green-100 text-green-700' };
-
-// ── Overview ───────────────────────────────────────────────────────
-const OverviewTab = ({ statsLoading, stats }) => {
-  const { volunteers } = usePresence(true);
-  const onlineCount = volunteers.filter((v) => v.presence === 'online' || v.presence === 'away').length;
-
-  return (
-  <div>
-    <h2 className="text-2xl font-bold text-navy dark:text-white mb-6">Overview Dashboard</h2>
-    {statsLoading ? (
-      <div className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3">
-        {[1, 2, 3, 4, 5, 6].map((card) => (
-          <div key={card} className="h-36 rounded-xl bg-gray-200 animate-pulse dark:bg-gray-700" />
-        ))}
-      </div>
-    ) : (
-      <motion.div
-        className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
-        variants={{ show: { transition: { staggerChildren: 0.08 } } }}
-        initial="hidden"
-        animate="show"
-      >
-        {[
-          { label: 'Total Incidents', value: stats?.totalIncidents, bg: 'bg-red-50 dark:bg-red-900/20', border: 'border-red-200 dark:border-red-800', text: 'text-red-800 dark:text-red-400' },
-          { label: 'Active Incidents', value: stats?.activeIncidents, bg: 'bg-yellow-50 dark:bg-yellow-900/20', border: 'border-yellow-200 dark:border-yellow-800', text: 'text-yellow-800 dark:text-yellow-400' },
-          { label: 'Resolved', value: stats?.resolvedIncidents, bg: 'bg-green-50 dark:bg-green-900/20', border: 'border-green-200 dark:border-green-800', text: 'text-green-800 dark:text-green-400' },
-          { label: 'Total Users', value: stats?.totalUsers, bg: 'bg-blue-50 dark:bg-blue-900/20', border: 'border-blue-200 dark:border-blue-800', text: 'text-blue-800 dark:text-blue-400' },
-          { label: 'Active Volunteers', value: stats?.activeVolunteers, bg: 'bg-purple-50 dark:bg-purple-900/20', border: 'border-purple-200 dark:border-purple-800', text: 'text-purple-800 dark:text-purple-400' },
-          { label: 'Volunteers Online', value: onlineCount, bg: 'bg-emerald-50 dark:bg-emerald-900/20', border: 'border-emerald-200 dark:border-emerald-800', text: 'text-emerald-800 dark:text-emerald-400' },
-        ].map(({ label, value, bg, border, text }) => (
-          <motion.div
-            key={label}
-            variants={{ hidden: { opacity: 0, y: 12 }, show: { opacity: 1, y: 0 } }}
-            className={`${bg} rounded-xl border p-6 ${border}`}
-          >
-            <p className={`${text} mb-2 font-bold`}>{label}</p>
-            <p className="text-4xl font-bold text-navy dark:text-white">{value ?? '—'}</p>
-          </motion.div>
-        ))}
-      </motion.div>
-    )}
-  </div>
-  );
-};
 
 // ── Users Tab ─────────────────────────────────────────────────────
 const UsersTab = () => {
@@ -259,68 +211,6 @@ const BroadcastTab = () => {
   );
 };
 
-// ── Export Tab ────────────────────────────────────────────────────
-const ExportTab = () => {
-  const [exporting, setExporting] = useState(false);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    api.get('/incidents').finally(() => setLoading(false));
-  }, []);
-
-  const handleExport = async () => {
-    setExporting(true);
-    try {
-      const res = await api.get('/incidents');
-      const incidents = res.data?.incidents || res.data || [];
-
-      const headers = ['Title', 'Type', 'Severity', 'Status', 'Address', 'Date'];
-      const rows = incidents.map(i => [
-        `"${(i.title || '').replace(/"/g, '""')}"`,
-        i.type,
-        i.severity,
-        i.status,
-        `"${(i.address || '').replace(/"/g, '""')}"`,
-        new Date(i.createdAt).toLocaleDateString()
-      ]);
-      const csv = [headers, ...rows].map(r => r.join(',')).join('\n');
-      const blob = new Blob([csv], { type: 'text/csv' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `safeguard-incidents-${new Date().toISOString().split('T')[0]}.csv`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch (e) {
-      alert('Export failed: ' + e.message);
-    } finally {
-      setExporting(false);
-    }
-  };
-
-  return (
-    <div className="max-w-md">
-      <h2 className="text-2xl font-bold text-navy dark:text-white mb-6">Export Data</h2>
-      {loading ? (
-        <div className="h-48 rounded-xl bg-gray-200 animate-pulse dark:bg-gray-700" />
-      ) : (
-      <div className="bg-gray-50 dark:bg-navy p-6 rounded-xl border border-gray-200 dark:border-gray-700">
-        <div className="text-4xl mb-4">📊</div>
-        <h3 className="font-bold text-lg text-navy dark:text-white mb-2">Incidents Report</h3>
-        <p className="text-sm text-gray-500 mb-6">Download all incidents as a CSV file with title, type, severity, status, location, and date.</p>
-        <button
-          onClick={handleExport}
-          disabled={exporting}
-          className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-navy py-3 font-bold text-white transition-colors hover:bg-gray-800 disabled:opacity-70"
-        >
-          {exporting ? 'Generating...' : '⬇️ Download Incidents CSV'}
-        </button>
-      </div>
-      )}
-    </div>
-  );
-};
-
 // ── Volunteers Tab ────────────────────────────────────────────────
 const VolunteersTab = () => {
   const { socket } = useContext(SocketContext);
@@ -476,24 +366,17 @@ const VolunteersTab = () => {
 
 // ── Main Admin Page ───────────────────────────────────────────────
 const Admin = () => {
-  const [stats, setStats] = useState(null);
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState('incidents');
   const [showSidebar, setShowSidebar] = useState(false);
 
   useEffect(() => { document.title = 'Admin Panel — SafeGuard'; }, []);
 
-  useEffect(() => {
-    api.get('/admin/stats').then(res => setStats(res.data)).catch(console.error);
-  }, []);
-
   const tabs = [
-    { id: 'overview',   icon: '📊', label: 'Overview' },
     { id: 'incidents',  icon: '🚨', label: 'Incidents' },
     { id: 'users',      icon: '👥', label: 'Users' },
     { id: 'volunteers', icon: '🤝', label: 'Volunteers' },
     { id: 'sos-alerts', icon: '🆘', label: 'SOS Alerts' },
     { id: 'broadcast',  icon: '📢', label: 'Broadcast' },
-    { id: 'export',     icon: '⬇️', label: 'Export' },
   ];
 
   return (
@@ -539,13 +422,11 @@ const Admin = () => {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.15 }}
         >
-          {activeTab === 'overview' && <OverviewTab stats={stats} />}
           {activeTab === 'incidents' && <IncidentsTab />}
           {activeTab === 'users' && <UsersTab />}
           {activeTab === 'volunteers' && <VolunteersTab />}
           {activeTab === 'sos-alerts' && <SOSAlertsTab />}
           {activeTab === 'broadcast' && <BroadcastTab />}
-          {activeTab === 'export' && <ExportTab />}
         </motion.div>
       </div>
     </PageWrapper>

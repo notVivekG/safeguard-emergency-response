@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { SOS_STATUS_VALUES, SAFETY_STATUS_VALUES } from '../constants/statuses.js';
+import softDeletePlugin from './plugins/softDelete.js';
 
 const sosAlertSchema = new mongoose.Schema({
   userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
@@ -77,5 +78,6 @@ const sosAlertSchema = new mongoose.Schema({
 sosAlertSchema.index({ location: '2dsphere' });
 sosAlertSchema.index({ userId: 1, createdAt: -1 });
 sosAlertSchema.index({ trackToken: 1 });
+sosAlertSchema.plugin(softDeletePlugin);
 
 export default mongoose.model('SOSAlert', sosAlertSchema);

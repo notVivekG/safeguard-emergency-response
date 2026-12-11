@@ -16,7 +16,7 @@ const TOAST_ICONS = {
   error: XCircle,
 };
 
-export function Toast({ message, type = 'info', onClose, duration = 4000 }) {
+export function Toast({ message, type = 'info', onClose, duration = 4000, actionLabel, onAction }) {
   useEffect(() => {
     if (!message) return undefined;
     const timer = setTimeout(() => {
@@ -37,10 +37,22 @@ export function Toast({ message, type = 'info', onClose, duration = 4000 }) {
           initial={{ opacity: 0, y: 24, scale: 0.95 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 16, scale: 0.95 }}
-          className={`fixed bottom-4 right-4 z-50 flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-xl text-sm font-medium ${styleCls}`}
+          className={`fixed bottom-4 right-4 z-[60] flex items-center gap-2.5 px-4 py-3 rounded-xl shadow-xl text-sm font-medium ${styleCls}`}
         >
           <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>{message}</span>
+          {actionLabel && onAction && (
+            <button
+              type="button"
+              onClick={() => {
+                onAction();
+                onClose?.();
+              }}
+              className="ml-1 px-2.5 py-1 rounded-lg bg-white/20 hover:bg-white/30 text-xs font-bold underline underline-offset-2 focus:outline-none focus:ring-2 focus:ring-white"
+            >
+              {actionLabel}
+            </button>
+          )}
           {onClose && (
             <button
               type="button"
@@ -58,14 +70,20 @@ export function Toast({ message, type = 'info', onClose, duration = 4000 }) {
 }
 
 export function useToast() {
-  const [toast, setToast] = useState({ message: '', type: 'info' });
+  const [toast, setToast] = useState({ message: '', type: 'info', duration: 4000, actionLabel: '', onAction: null });
 
-  const showToast = useCallback((message, type = 'info') => {
-    setToast({ message, type });
+  const showToast = useCallback((message, type = 'info', options = {}) => {
+    setToast({
+      message,
+      type,
+      duration: options.duration || 4000,
+      actionLabel: options.actionLabel || '',
+      onAction: options.onAction || null,
+    });
   }, []);
 
   const hideToast = useCallback(() => {
-    setToast({ message: '', type: 'info' });
+    setToast({ message: '', type: 'info', duration: 4000, actionLabel: '', onAction: null });
   }, []);
 
   return { toast, showToast, hideToast };

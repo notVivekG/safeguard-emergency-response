@@ -13,6 +13,7 @@ import passport from './services/passport.js';
 import { errorHandler } from './middleware/errorHandler.js';
 import setupSocketHandlers from './socket/socketHandlers.js';
 import { resetAllPresenceOnBoot } from './services/presence.js';
+import { schedulePurgeJob } from './services/purgeDeleted.js';
 
 // Routes
 import authRoutes from './routes/auth.js';
@@ -112,6 +113,7 @@ mongoose.connect(MONGO_URI)
   .then(async () => {
     console.log('MongoDB Connected');
     await resetAllPresenceOnBoot();
+    schedulePurgeJob();
     httpServer.listen(PORT, () => {
       console.log(`Server running on port ${PORT}`);
     });
