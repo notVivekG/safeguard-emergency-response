@@ -197,6 +197,8 @@ export default function LiveMissionMap({
   target,
   volunteers = [],
   routeGeometry = null,
+  shelter = null,
+  shelterRouteGeometry = null,
   height = '320px',
   className = '',
 }) {
@@ -224,11 +226,14 @@ export default function LiveMissionMap({
     if (target && typeof target.lat === 'number' && typeof target.lng === 'number') {
       pts.push([target.lat, target.lng]);
     }
+    if (shelter && typeof shelter.lat === 'number' && typeof shelter.lng === 'number') {
+      pts.push([shelter.lat, shelter.lng]);
+    }
     for (const v of validVolunteers) {
       pts.push([v.lat, v.lng]);
     }
     return pts;
-  }, [target, validVolunteers]);
+  }, [target, shelter, validVolunteers]);
 
   const polylinePositions = useMemo(() => {
     if (routeGeometry?.coordinates?.length > 1) {
@@ -249,8 +254,25 @@ export default function LiveMissionMap({
     return null;
   }, [routeGeometry, target, validVolunteers]);
 
-  const defaultCenter =
-    allPoints[0] || [20.5937, 78.9629];
+  const shelterIcon = useMemo(
+    () =>
+      L.divIcon({
+        className: '',
+        html: `<div style="width:28px;height:28px;border-radius:8px;background:#10B981;color:#fff;font-size:14px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);">🏥</div>`,
+        iconSize: [28, 28],
+        iconAnchor: [14, 14],
+      }),
+    []
+  );
+
+  const shelterPolylinePositions = useMemo(() => {
+    if (shelterRouteGeometry?.coordinates?.length > 1) {
+      return shelterRouteGeometry.coordinates.map(([lng, lat]) => [lat, lng]);
+    }
+    return null;
+  }, [shelterRouteGeometry]);
+
+  const defaultCenter = allPoints[0] || [20.5937, 78.9629];
 
   // Primary volunteer for floating chip
   const chipVolunteer = validVolunteers[0] || null;
@@ -296,6 +318,24 @@ export default function LiveMissionMap({
             positions={polylinePositions}
             pathOptions={{ color: '#2563EB', weight: 4, opacity: 0.75, dashArray: '8 6' }}
           />
+        )}
+
+        {shelterPolylinePositions && (
+          <Polyline
+            positions={shelterPolylinePositions}
+            pathOptions={{ color: '#10B981', weight: 5, opacity: 0.85 }}
+          />
+        )}
+
+        {shelter && typeof shelter.lat === 'number' && typeof shelter.lng === 'number' && (
+          <Marker position={[shelter.lat, shelter.lng]} icon={shelterIcon}>
+            <Popup>
+              <div className="text-xs space-y-0.5">
+                <div className="font-bold text-emerald-700">{shelter.name || 'Safe Place'}</div>
+                {shelter.address && <div className="text-gray-600">{shelter.address}</div>}
+              </div>
+            </Popup>
+          </Marker>
         )}
 
         {validVolunteers.map((vol) => {

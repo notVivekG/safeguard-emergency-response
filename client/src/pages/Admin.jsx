@@ -4,6 +4,9 @@ import { SocketContext } from '../context/SocketContext';
 import api from '../services/api';
 import PageWrapper from '../components/PageWrapper';
 import Toast from '../components/Toast';
+import LiveMissionMap from '../components/map/LiveMissionMap';
+import SheltersTab from '../components/admin/SheltersTab';
+import { SOCKET_EVENTS } from '../constants/statuses';
 
 // ── Shared table styles ────────────────────────────────────────────
 const thCls = 'px-4 py-3 text-left text-xs font-bold text-gray-500 uppercase tracking-wider';
@@ -851,6 +854,19 @@ const SOSAlertsTab = () => {
   const [toast, setToast] = useState({ show: false, message: '', type: 'success' });
   const [selectedIds, setSelectedIds] = useState([]);
   const [expandedId, setExpandedId] = useState(null);
+  const [expandedMissions, setExpandedMissions] = useState([]);
+  const [expandedRouteGeometry, setExpandedRouteGeometry] = useState(null);
+
+  useEffect(() => {
+    if (!expandedId) {
+      setExpandedMissions([]);
+      setExpandedRouteGeometry(null);
+      return;
+    }
+    api.get(`/missions/by-source/sos/${expandedId}`)
+      .then((res) => setExpandedMissions(res.data || []))
+      .catch(() => setExpandedMissions([]));
+  }, [expandedId]);
 
   useEffect(() => {
     api.get('/sos')
@@ -964,6 +980,70 @@ const SOSAlertsTab = () => {
       ));
     };
 
+    const handleMissionLocation = (data) => {
+      if (!data?.missionId) return;
+      if (data.routeGeometry && String(data.sourceId) === String(expandedId)) {
+        setExpandedRouteGeometry(data.routeGeometry);
+      }
+      setExpandedMissions((prev) => {
+        if (!prev.some((m) => String(m._id) === String(data.missionId))) return prev;
+        return prev.map((m) =>
+          String(m._id) === String(data.missionId)
+            ? {
+                ...m,
+                etaSeconds: data.etaSeconds ?? m.etaSeconds,
+                distanceMeters: data.distanceMeters ?? m.distanceMeters,
+                volunteerLocation: {
+                  lat: data.lat,
+                  lng: data.lng,
+                  heading: data.heading,
+                  updatedAt: data.updatedAt,
+                },
+                volunteer: m.volunteer ? { ...m.volunteer, presence: 'online' } : m.volunteer,
+              }
+            : m
+        );
+      });
+    };
+
+    const handleMissionStatus = (data) => {
+      if (String(data?.sourceId) !== String(expandedId)) return;
+      api.get(`/missions/by-source/sos/${expandedId}`)
+        .then((res) => setExpandedMissions(res.data || []))
+        .catch(() => {});
+    };
+
+    const handleVolunteerOffline = (data) => {
+      setExpandedMissions((prev) =>
+        prev.map((m) =>
+          String(m.volunteer?._id || m.volunteer) === String(data.userId)
+            ? {
+                ...m,
+                volunteer: typeof m.volunteer === 'object'
+                  ? { ...m.volunteer, presence: 'offline', lastSeenAt: data.lastSeenAt }
+                  : m.volunteer,
+              }
+            : m
+        )
+      );
+      if (data.volunteerName) {
+        setToast({ show: true, message: `${data.volunteerName} went offline during an active mission`, type: 'error' });
+      }
+    };
+
+    const handleVolunteerOnline = (data) => {
+      setExpandedMissions((prev) =>
+        prev.map((m) =>
+          String(m.volunteer?._id || m.volunteer) === String(data.userId)
+            ? {
+                ...m,
+                volunteer: typeof m.volunteer === 'object' ? { ...m.volunteer, presence: 'online' } : m.volunteer,
+              }
+            : m
+        )
+      );
+    };
+
     socket.on('sos:alert', handleSosAlert);
     socket.on('sos:cleared', handleSosCleared);
     socket.on('sos:bulk-cleared', handleSosBulkCleared);
@@ -973,6 +1053,10 @@ const SOSAlertsTab = () => {
     socket.on('sos:updated', handleSosUpdated);
     socket.on('sos:safety', handleSosSafety);
     socket.on('sos:status', handleSosStatus);
+    socket.on(SOCKET_EVENTS.MISSION_LOCATION, handleMissionLocation);
+    socket.on(SOCKET_EVENTS.MISSION_STATUS, handleMissionStatus);
+    socket.on(SOCKET_EVENTS.MISSION_VOLUNTEER_OFFLINE, handleVolunteerOffline);
+    socket.on(SOCKET_EVENTS.MISSION_VOLUNTEER_ONLINE, handleVolunteerOnline);
 
     return () => {
       socket.off('sos:alert', handleSosAlert);
@@ -984,8 +1068,12 @@ const SOSAlertsTab = () => {
       socket.off('sos:updated', handleSosUpdated);
       socket.off('sos:safety', handleSosSafety);
       socket.off('sos:status', handleSosStatus);
+      socket.off(SOCKET_EVENTS.MISSION_LOCATION, handleMissionLocation);
+      socket.off(SOCKET_EVENTS.MISSION_STATUS, handleMissionStatus);
+      socket.off(SOCKET_EVENTS.MISSION_VOLUNTEER_OFFLINE, handleVolunteerOffline);
+      socket.off(SOCKET_EVENTS.MISSION_VOLUNTEER_ONLINE, handleVolunteerOnline);
     };
-  }, [socket]);
+  }, [socket, expandedId]);
 
   const handleResolve = async (id) => {
     try {
@@ -1308,10 +1396,50 @@ const SOSAlertsTab = () => {
                     </td>
                   </tr>
 
-                  {/* Expanded volunteer tracking cards */}
-                  {expandedId === alert._id && (alert.acceptedBy?.length > 0 || alert.assignedVolunteers?.length > 0) && (
+                  {/* Expanded volunteer tracking cards + Live Map */}
+                  {expandedId === alert._id && (alert.acceptedBy?.length > 0 || alert.assignedVolunteers?.length > 0 || expandedMissions.length > 0) && (
                     <tr>
-                      <td colSpan={7} className="bg-gray-50 dark:bg-navy/50 p-4">
+                      <td colSpan={7} className="bg-gray-50 dark:bg-navy/50 p-4 space-y-4">
+                        {/* Live Map for Admin */}
+                        {(alert.lastKnownLocation?.lat != null || alert.location?.coordinates?.length === 2) && (
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between">
+                              <h4 className="text-sm font-bold text-gray-700 dark:text-gray-300">
+                                Live Responder Tracking Map
+                              </h4>
+                              <span className="text-xs text-gray-500 dark:text-gray-400">
+                                {expandedMissions.some((m) => m.volunteerLocation?.lat != null)
+                                  ? 'Live GPS active'
+                                  : 'Waiting for volunteer GPS (en route)'}
+                              </span>
+                            </div>
+                            <LiveMissionMap
+                              height="260px"
+                              target={{
+                                lat: alert.lastKnownLocation?.lat ?? alert.location?.coordinates?.[1],
+                                lng: alert.lastKnownLocation?.lng ?? alert.location?.coordinates?.[0],
+                                label: alert.userName || 'SOS Sender',
+                                address: alert.address,
+                              }}
+                              volunteers={expandedMissions
+                                .filter((m) => m.volunteerLocation?.lat != null && m.volunteerLocation?.lng != null)
+                                .map((m) => ({
+                                  id: String(m.volunteer?._id || m.volunteer || m._id),
+                                  name: m.volunteer?.name || 'Volunteer',
+                                  lat: m.volunteerLocation.lat,
+                                  lng: m.volunteerLocation.lng,
+                                  heading: m.volunteerLocation.heading,
+                                  updatedAt: m.volunteerLocation.updatedAt,
+                                  etaSeconds: m.etaSeconds,
+                                  distanceMeters: m.distanceMeters,
+                                  offline: m.volunteer?.presence === 'offline',
+                                  lastSeenAt: m.volunteer?.lastSeenAt,
+                                }))}
+                              routeGeometry={expandedRouteGeometry}
+                            />
+                          </div>
+                        )}
+
                         <h4 className="text-sm font-bold text-gray-700 dark:text-gray-300 mb-3">Assigned Volunteer Tracking</h4>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                           {(alert.acceptedBy || []).map((vol, idx) => {
@@ -1486,6 +1614,7 @@ const Admin = () => {
     { id: 'users',      icon: '👥', label: 'Users' },
     { id: 'volunteers', icon: '🤝', label: 'Volunteers' },
     { id: 'sos-alerts', icon: '🆘', label: 'SOS Alerts' },
+    { id: 'shelters',   icon: '🏥', label: 'Shelters' },
     { id: 'broadcast',  icon: '📢', label: 'Broadcast' },
     { id: 'export',     icon: '⬇️', label: 'Export' },
   ];
@@ -1538,6 +1667,7 @@ const Admin = () => {
           {activeTab === 'users' && <UsersTab />}
           {activeTab === 'volunteers' && <VolunteersTab />}
           {activeTab === 'sos-alerts' && <SOSAlertsTab />}
+          {activeTab === 'shelters' && <SheltersTab />}
           {activeTab === 'broadcast' && <BroadcastTab />}
           {activeTab === 'export' && <ExportTab />}
         </motion.div>

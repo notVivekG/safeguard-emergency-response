@@ -17,6 +17,8 @@ import { useSocket } from '../hooks/useSocket';
 import { SOCKET_EVENTS, SAFETY_STATUS, SOS_STATUS } from '../constants/statuses';
 import MissionTimeline from '../components/mission/MissionTimeline';
 import LiveMissionMap from '../components/map/LiveMissionMap';
+import NearestSheltersSheet from '../components/map/NearestSheltersSheet';
+import { formatShelterDistance, buildGoogleMapsDirectionsUrl } from '../utils/shelterHelpers';
 import {
   StatusPill,
   Modal,
@@ -109,6 +111,12 @@ export default function SOSTracking() {
   const [routeGeometry, setRouteGeometry] = useState(null);
   const [volunteerOfflineNotice, setVolunteerOfflineNotice] = useState(false);
 
+  // Phase 4: Nearest shelter & in-app shelter routing
+  const [nearestShelters, setNearestShelters] = useState([]);
+  const [nearestOpen, setNearestOpen] = useState(false);
+  const [shelterMode, setShelterMode] = useState('walking');
+  const [activeShelterRoute, setActiveShelterRoute] = useState(null);
+
   const fetchSOS = useCallback(async () => {
     try {
       let res;
@@ -130,6 +138,45 @@ export default function SOSTracking() {
   useEffect(() => {
     fetchSOS();
   }, [fetchSOS]);
+
+  useEffect(() => {
+    const lat = sos?.lastKnownLocation?.lat ?? sos?.location?.coordinates?.[1];
+    const lng = sos?.lastKnownLocation?.lng ?? sos?.location?.coordinates?.[0];
+    if (typeof lat !== 'number' || typeof lng !== 'number') return;
+    api.get('/shelters/nearest', { params: { lat, lng, limit: 5 } })
+      .then((res) => setNearestShelters(res.data || []))
+      .catch(() => {});
+  }, [sos?._id, sos?.lastKnownLocation?.lat, sos?.lastKnownLocation?.lng]);
+
+  const handleShowShelterRoute = useCallback(async (shelter, mode = shelterMode) => {
+    const fromLat = sos?.lastKnownLocation?.lat ?? sos?.location?.coordinates?.[1];
+    const fromLng = sos?.lastKnownLocation?.lng ?? sos?.location?.coordinates?.[0];
+    const [toLng, toLat] = shelter.location?.coordinates || [];
+    if (typeof fromLat !== 'number' || typeof fromLng !== 'number') return;
+    try {
+      const isDbId = shelter._id && !String(shelter._id).startsWith('osm-');
+      const res = await api.get('/shelters/route', {
+        params: {
+          fromLat,
+          fromLng,
+          ...(isDbId ? { toId: shelter._id } : { toLat, toLng }),
+          mode,
+        },
+      });
+      setActiveShelterRoute({
+        shelter: {
+          ...shelter,
+          lat: toLat,
+          lng: toLng,
+        },
+        mode,
+        ...res.data,
+      });
+      setNearestOpen(false);
+    } catch {
+      showToast('Could not compute shelter route right now.', 'error');
+    }
+  }, [sos, shelterMode, showToast]);
 
   // Join SOS socket room & subscribe to live updates
   useEffect(() => {
@@ -570,9 +617,68 @@ export default function SOSTracking() {
                 lastSeenAt: v.lastSeenAt,
               }))}
             routeGeometry={routeGeometry}
+            shelter={activeShelterRoute?.shelter || null}
+            shelterRouteGeometry={activeShelterRoute?.geometry || null}
           />
         </section>
       )}
+
+      {/* 2c. Nearest Safe Place Card */}
+      {!isClosed && nearestShelters.length > 0 && (() => {
+        const top = nearestShelters[0];
+        const [toLng, toLat] = top.location?.coordinates || [];
+        const fromLat = sos.lastKnownLocation?.lat ?? sos.location?.coordinates?.[1];
+        const fromLng = sos.lastKnownLocation?.lng ?? sos.location?.coordinates?.[0];
+        const gmapsUrl = buildGoogleMapsDirectionsUrl({
+          fromLat,
+          fromLng,
+          toLat,
+          toLng,
+          mode: shelterMode,
+        });
+        return (
+          <section className="rounded-2xl p-5 bg-white dark:bg-navy-light border border-emerald-200 dark:border-emerald-800/50 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="text-xs font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
+                  Nearest Safe Place
+                </span>
+                <h2 className="text-base font-bold text-navy dark:text-white mt-0.5">
+                  {top.name}, {formatShelterDistance(top.routedDistanceMeters ?? top.distanceMeters)}
+                </h2>
+                {top.address && (
+                  <p className="text-xs text-gray-500 dark:text-gray-400">{top.address}</p>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => setNearestOpen(true)}
+                className="px-3 py-1.5 rounded-xl bg-emerald-600/10 text-emerald-700 dark:text-emerald-300 text-xs font-bold shrink-0"
+              >
+                See all ({nearestShelters.length})
+              </button>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => handleShowShelterRoute(top, shelterMode)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                <span>Show route here</span>
+              </button>
+              <a
+                href={gmapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-gray-200 dark:border-white/15 text-navy dark:text-white text-xs font-semibold"
+              >
+                <span>Open in Google Maps</span>
+              </a>
+            </div>
+          </section>
+        );
+      })()}
 
       {/* 3. Assigned Volunteers */}
       <section className="rounded-2xl p-5 bg-white dark:bg-navy-light border border-gray-200 dark:border-white/10 space-y-3">
@@ -799,6 +905,25 @@ export default function SOSTracking() {
           </div>
         </div>
       </Modal>
+
+      <NearestSheltersSheet
+        open={nearestOpen}
+        onClose={() => setNearestOpen(false)}
+        shelters={nearestShelters}
+        userLocation={{
+          lat: sos.lastKnownLocation?.lat ?? sos.location?.coordinates?.[1],
+          lng: sos.lastKnownLocation?.lng ?? sos.location?.coordinates?.[0],
+        }}
+        mode={shelterMode}
+        onModeChange={(nextMode) => {
+          setShelterMode(nextMode);
+          if (activeShelterRoute?.shelter) {
+            handleShowShelterRoute(activeShelterRoute.shelter, nextMode);
+          }
+        }}
+        onShowRoute={handleShowShelterRoute}
+        activeRouteShelterId={activeShelterRoute?.shelter?._id}
+      />
 
       <Toast message={toast.message} type={toast.type} onClose={hideToast} />
     </div>

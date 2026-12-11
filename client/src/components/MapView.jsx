@@ -1,8 +1,13 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, useMap, Circle } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, Polyline, useMap, Circle } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet.heat';
+import {
+  SHELTER_TYPE_META,
+  formatShelterDistance,
+  buildGoogleMapsDirectionsUrl,
+} from '../utils/shelterHelpers';
 
 // Marker color mapping
 const getMarkerColor = (type) => {
@@ -112,7 +117,28 @@ const createVolunteerMarkerIcon = (name, isOffline) => {
   });
 };
 
-const MapView = ({ incidents = [], showHeatmap = false, userLocation, onLocationSelect, pickedLocation, missionVolunteers = [] }) => {
+const createShelterIcon = (type) => {
+  const meta = SHELTER_TYPE_META[type] || SHELTER_TYPE_META.shelter;
+  return L.divIcon({
+    className: '',
+    html: `<div style="width:30px;height:30px;border-radius:10px;background:${meta.color};color:#fff;font-size:15px;display:flex;align-items:center;justify-content:center;border:2px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,0.35);">${meta.emoji}</div>`,
+    iconSize: [30, 30],
+    iconAnchor: [15, 15],
+  });
+};
+
+const MapView = ({
+  incidents = [],
+  showHeatmap = false,
+  userLocation,
+  onLocationSelect,
+  pickedLocation,
+  missionVolunteers = [],
+  shelters = [],
+  activeShelterRoute = null,
+  onShowShelterRoute,
+  routeMode = 'driving',
+}) => {
   const defaultCenter = [20.5937, 78.9629]; // India center
   const mapRef = useRef(null);
 
@@ -166,6 +192,83 @@ const MapView = ({ incidents = [], showHeatmap = false, userLocation, onLocation
         {pickedLocation && (
            <Marker position={[pickedLocation.lat, pickedLocation.lng]} icon={createCustomIcon('other')} />
         )}
+
+        {activeShelterRoute?.geometry?.coordinates?.length > 1 && (
+          <Polyline
+            positions={activeShelterRoute.geometry.coordinates.map(([lng, lat]) => [lat, lng])}
+            pathOptions={{ color: '#10B981', weight: 5, opacity: 0.85 }}
+          />
+        )}
+
+        {(shelters || []).map((s) => {
+          const [sLng, sLat] = s.location?.coordinates || [];
+          if (typeof sLat !== 'number' || typeof sLng !== 'number') return null;
+          const meta = SHELTER_TYPE_META[s.type] || SHELTER_TYPE_META.shelter;
+          const gmapsUrl = buildGoogleMapsDirectionsUrl({
+            fromLat: userLocation?.lat,
+            fromLng: userLocation?.lng,
+            toLat: sLat,
+            toLng: sLng,
+            mode: routeMode,
+          });
+          return (
+            <Marker key={s._id} position={[sLat, sLng]} icon={createShelterIcon(s.type)}>
+              <Popup>
+                <div className="p-1 text-xs space-y-1.5 min-w-[180px]">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="font-bold text-gray-900">{s.name}</span>
+                    <span className="px-1.5 py-0.5 rounded bg-gray-100 text-[10px] font-bold uppercase">
+                      {s.status || 'open'}
+                    </span>
+                  </div>
+                  <div className="text-gray-600">
+                    {meta.label}
+                    {s.distanceMeters != null ? ` · ${formatShelterDistance(s.distanceMeters)}` : ''}
+                  </div>
+                  {s.capacity > 0 && (
+                    <div className="space-y-0.5">
+                      <div className="text-[11px] text-gray-500">
+                        Capacity: {s.currentOccupancy || 0}/{s.capacity}
+                      </div>
+                      <div className="h-1.5 bg-gray-200 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-emerald-500"
+                          style={{ width: `${Math.min(100, Math.round(((s.currentOccupancy || 0) / s.capacity) * 100))}%` }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  {s.phone && (
+                    <div>
+                      <a href={`tel:${s.phone}`} className="text-blue-600 font-semibold underline">
+                        Call {s.phone}
+                      </a>
+                    </div>
+                  )}
+                  <div className="flex gap-1.5 pt-1">
+                    {onShowShelterRoute && (
+                      <button
+                        type="button"
+                        onClick={() => onShowShelterRoute(s, routeMode)}
+                        className="flex-1 px-2 py-1 rounded bg-blue-600 text-white font-semibold text-[11px]"
+                      >
+                        Show route
+                      </button>
+                    )}
+                    <a
+                      href={gmapsUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex-1 px-2 py-1 rounded bg-gray-800 text-white font-semibold text-[11px] text-center"
+                    >
+                      Google Maps
+                    </a>
+                  </div>
+                </div>
+              </Popup>
+            </Marker>
+          );
+        })}
 
         {(missionVolunteers || []).map((v) => {
           if (v.lat == null || v.lng == null) return null;
